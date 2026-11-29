@@ -1,21 +1,20 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Keep UsageSyncWorker public constructor invoked reflectively by WorkManager.
+-keep class me.azraftaohid.usagehook.sync.UsageSyncWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
-
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
-
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Keep kotlinx.serialization @Serializable models, companions, and generated $$serializer classes
+# scoped strictly to me.azraftaohid.usagehook.** so R8 preserves serialized JSON fields and codecs.
+-keepattributes *Annotation*, InnerClasses
+-keep @kotlinx.serialization.Serializable class me.azraftaohid.usagehook.** {
+    *;
+}
+-keepclassmembers class me.azraftaohid.usagehook.** {
+    *** Companion;
+}
+-keepclasseswithmembers class me.azraftaohid.usagehook.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class me.azraftaohid.usagehook.**$$serializer {
+    *;
+}

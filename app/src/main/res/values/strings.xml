@@ -1,6 +1,5 @@
 <resources>
     <string name="app_name">Usage Hook</string>
-    <string name="app_subtitle">Screen-time webhook exporter</string>
 
     <!-- Permission Banner -->
     <string name="permission_banner_title">Usage Access Required</string>

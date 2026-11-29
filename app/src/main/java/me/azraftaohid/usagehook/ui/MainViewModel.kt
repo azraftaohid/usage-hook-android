@@ -367,7 +367,7 @@ class MainViewModel(
             isSyncing = isSyncing,
             activeTrigger = activeTrigger,
             statusPillType = statusPillType,
-            lastFailedHttpCode = if (lastSyncFailed) latestSyncEntry?.httpCode else null,
+            lastFailedHttpCode = if (lastSyncFailed) latestSyncEntry.httpCode else null,
             snackbarMessage = ephemeral.snackbarMessage
         )
     }
