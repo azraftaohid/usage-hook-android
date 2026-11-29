@@ -1,0 +1,6 @@
+{
+  "name": "Usage Hook",
+  "description": "Minimal client-only Android app that reads UsageStatsManager screen-time data and POSTs JSON payloads to a user-defined HTTP webhook.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
