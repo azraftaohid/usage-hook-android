@@ -42,15 +42,37 @@ private data class DebugRawEventsDump(
     val events: List<RawUsageEvent>
 )
 
-class UsageStatsReader(
-    context: Context,
-    private val appMetadataResolver: AppMetadataResolver
-) {
-    private val appContext = context.applicationContext
-
+interface UsageDataSource {
     fun probeEarliestRetainedDate(
         nowMs: Long = System.currentTimeMillis(),
         zoneId: ZoneId = ZoneId.systemDefault()
+    ): RetentionProbeResult
+
+    fun readSnapshotsForDates(
+        dates: List<LocalDate>,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        nowMs: Long = System.currentTimeMillis()
+    ): UsageReadResult
+
+    fun readTodayTotalMs(
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        nowMs: Long = System.currentTimeMillis()
+    ): Long?
+
+    fun readRawEventsForDebugExport(
+        nowMs: Long = System.currentTimeMillis()
+    ): RawEventsExportResult
+}
+
+class UsageStatsReader(
+    context: Context,
+    private val appMetadataResolver: AppMetadataResolver
+) : UsageDataSource {
+    private val appContext = context.applicationContext
+
+    override fun probeEarliestRetainedDate(
+        nowMs: Long,
+        zoneId: ZoneId
     ): RetentionProbeResult {
         if (!isUserUnlocked()) {
             return RetentionProbeResult.UserLocked
@@ -64,7 +86,13 @@ class UsageStatsReader(
                 ?: return RetentionProbeResult.Error("UsageStatsManager service unavailable.")
 
         return try {
-            val probeStartMs = (nowMs - RETENTION_PROBE_WINDOW_MS).coerceAtLeast(0L)
+            val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
+            val earliestAllowed = today.minusDays(MAX_RETENTION_DAYS)
+            val probeStartMs = earliestAllowed
+                .atStartOfDay(zoneId)
+                .toInstant()
+                .toEpochMilli()
+                .coerceAtLeast(0L)
             val usageEvents = usageStatsManager.queryEvents(probeStartMs, nowMs)
                 ?: return RetentionProbeResult.UserLocked
 
@@ -72,6 +100,7 @@ class UsageStatsReader(
             val event = UsageEvents.Event()
             while (usageEvents.hasNextEvent()) {
                 usageEvents.getNextEvent(event)
+                if (mapEventType(event.eventType) == UsageEventType.OTHER) continue
                 val ts = event.timeStamp
                 if (ts in probeStartMs..nowMs && ts < minTimestampMs) {
                     minTimestampMs = ts
@@ -81,8 +110,6 @@ class UsageStatsReader(
             if (minTimestampMs == Long.MAX_VALUE) {
                 RetentionProbeResult.Success(earliestRetainedDate = null)
             } else {
-                val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
-                val earliestAllowed = today.minusDays(MAX_RETENTION_DAYS)
                 val observedDate = Instant.ofEpochMilli(minTimestampMs).atZone(zoneId).toLocalDate()
                 val clampedDate = if (observedDate.isBefore(earliestAllowed)) {
                     earliestAllowed
@@ -98,10 +125,10 @@ class UsageStatsReader(
         }
     }
 
-    fun readSnapshotsForDates(
+    override fun readSnapshotsForDates(
         dates: List<LocalDate>,
-        zoneId: ZoneId = ZoneId.systemDefault(),
-        nowMs: Long = System.currentTimeMillis()
+        zoneId: ZoneId,
+        nowMs: Long
     ): UsageReadResult {
         if (!isUserUnlocked()) {
             return UsageReadResult.UserLocked
@@ -170,9 +197,9 @@ class UsageStatsReader(
         }
     }
 
-    fun readTodayTotalMs(
-        zoneId: ZoneId = ZoneId.systemDefault(),
-        nowMs: Long = System.currentTimeMillis()
+    override fun readTodayTotalMs(
+        zoneId: ZoneId,
+        nowMs: Long
     ): Long? {
         val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
         return when (val result = readSnapshotsForDates(listOf(today), zoneId, nowMs)) {
@@ -181,8 +208,8 @@ class UsageStatsReader(
         }
     }
 
-    fun readRawEventsForDebugExport(
-        nowMs: Long = System.currentTimeMillis()
+    override fun readRawEventsForDebugExport(
+        nowMs: Long
     ): RawEventsExportResult {
         if (!isUserUnlocked()) {
             return RawEventsExportResult.UserLocked
@@ -228,7 +255,7 @@ class UsageStatsReader(
 
     private fun isUserUnlocked(): Boolean {
         val userManager = appContext.getSystemService(Context.USER_SERVICE) as? UserManager
-        return userManager?.isUserUnlocked ?: true
+        return userManager?.isUserUnlocked == true
     }
 
     /**
@@ -279,7 +306,6 @@ class UsageStatsReader(
     companion object {
         const val MAX_RETENTION_DAYS = 7L
         private val LOOKBACK_WINDOW_MS = TimeUnit.HOURS.toMillis(24)
-        private val RETENTION_PROBE_WINDOW_MS = TimeUnit.DAYS.toMillis(MAX_RETENTION_DAYS)
         private val DEBUG_EXPORT_WINDOW_MS = TimeUnit.HOURS.toMillis(48)
     }
 }

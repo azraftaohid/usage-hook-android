@@ -1,6 +1,5 @@
 package me.azraftaohid.usagehook.sync
 
-import android.os.SystemClock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import me.azraftaohid.usagehook.BuildConfig
@@ -14,9 +13,20 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
+import java.net.URI
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
+
+interface WebhookSender {
+    suspend fun postJson(
+        url: String,
+        allowInsecureHttp: Boolean,
+        deliveryId: String,
+        customHeaders: List<CustomHeader>,
+        jsonBody: String
+    ): WebhookDeliveryResult
+}
 
 sealed interface WebhookDeliveryResult {
     val durationMs: Long
@@ -40,10 +50,12 @@ sealed interface WebhookDeliveryResult {
 }
 
 class WebhookClient(
-    private val okHttpClient: OkHttpClient = buildDefaultClient()
-) {
+    private val okHttpClient: OkHttpClient = buildDefaultClient(),
+    private val appVersion: String = BuildConfig.VERSION_NAME,
+    private val monotonicNanos: () -> Long = System::nanoTime
+) : WebhookSender {
 
-    suspend fun postJson(
+    override suspend fun postJson(
         url: String,
         allowInsecureHttp: Boolean,
         deliveryId: String,
@@ -66,7 +78,7 @@ class WebhookClient(
                 .post(jsonBody.toRequestBody(JSON_MEDIA_TYPE))
                 .header("Content-Type", JSON_CONTENT_TYPE_HEADER)
                 .header("Accept", "application/json")
-                .header("User-Agent", "UsageHook/${BuildConfig.VERSION_NAME}")
+                .header("User-Agent", "UsageHook/$appVersion")
                 .header(DELIVERY_ID_HEADER, deliveryId)
         } catch (_: IllegalArgumentException) {
             return@withContext WebhookDeliveryResult.PermanentFailure(
@@ -97,10 +109,10 @@ class WebhookClient(
             }
         }
 
-        val startedMs = SystemClock.elapsedRealtime()
+        val startedNanos = monotonicNanos()
         try {
             okHttpClient.newCall(requestBuilder.build()).execute().use { response ->
-                val durationMs = (SystemClock.elapsedRealtime() - startedMs).coerceAtLeast(0L)
+                val durationMs = elapsedMillis(startedNanos)
                 val code = response.code
                 val rawSnippet = if (code !in 200..299) {
                     runCatching { response.peekBody(MAX_ERROR_BODY_READ_BYTES).string() }.getOrNull()
@@ -115,36 +127,40 @@ class WebhookClient(
                 )
             }
         } catch (e: UnknownHostException) {
-            val durationMs = (SystemClock.elapsedRealtime() - startedMs).coerceAtLeast(0L)
+            val durationMs = elapsedMillis(startedNanos)
             WebhookDeliveryResult.RetryableFailure(
                 httpCode = null,
                 durationMs = durationMs,
                 summary = "Could not resolve webhook host (DNS error)."
             )
         } catch (e: SocketTimeoutException) {
-            val durationMs = (SystemClock.elapsedRealtime() - startedMs).coerceAtLeast(0L)
+            val durationMs = elapsedMillis(startedNanos)
             WebhookDeliveryResult.RetryableFailure(
                 httpCode = null,
                 durationMs = durationMs,
                 summary = "Connection timed out waiting for endpoint."
             )
         } catch (e: ConnectException) {
-            val durationMs = (SystemClock.elapsedRealtime() - startedMs).coerceAtLeast(0L)
+            val durationMs = elapsedMillis(startedNanos)
             WebhookDeliveryResult.RetryableFailure(
                 httpCode = null,
                 durationMs = durationMs,
                 summary = "Failed to connect to webhook endpoint."
             )
         } catch (e: SSLException) {
-            val durationMs = (SystemClock.elapsedRealtime() - startedMs).coerceAtLeast(0L)
+            val durationMs = elapsedMillis(startedNanos)
             val detail = sanitizeErrorSnippet(e.message, trimmedUrl)
             WebhookDeliveryResult.RetryableFailure(
                 httpCode = null,
                 durationMs = durationMs,
-                summary = if (detail.isNotBlank()) "TLS/SSL error: $detail" else "TLS/SSL handshake failed."
+                summary = if (detail.isNotBlank()) {
+                    truncateSnippet("TLS/SSL error: $detail")
+                } else {
+                    "TLS/SSL handshake failed."
+                }
             )
         } catch (e: IOException) {
-            val durationMs = (SystemClock.elapsedRealtime() - startedMs).coerceAtLeast(0L)
+            val durationMs = elapsedMillis(startedNanos)
             val detail = sanitizeErrorSnippet(e.message, trimmedUrl)
             WebhookDeliveryResult.RetryableFailure(
                 httpCode = null,
@@ -156,6 +172,10 @@ class WebhookClient(
                 }
             )
         }
+    }
+
+    private fun elapsedMillis(startedNanos: Long): Long {
+        return TimeUnit.NANOSECONDS.toMillis((monotonicNanos() - startedNanos).coerceAtLeast(0L))
     }
 
     companion object {
@@ -229,6 +249,21 @@ class WebhookClient(
                 val withoutQuery = normalizedUrl.substringBefore('?').substringBefore('#')
                 if (withoutQuery.length > 8 && withoutQuery != normalizedUrl) {
                     scrubbed = scrubbed.replace(withoutQuery, "[redacted-url]", ignoreCase = true)
+                }
+                val parsedUri = runCatching { URI(normalizedUrl) }.getOrNull()
+                if (parsedUri != null) {
+                    val userInfo = parsedUri.rawUserInfo
+                    if (!userInfo.isNullOrBlank()) {
+                        scrubbed = scrubbed.replace(userInfo, "[redacted]", ignoreCase = false)
+                    }
+                    val rawQuery = parsedUri.rawQuery
+                    if (!rawQuery.isNullOrBlank()) {
+                        scrubbed = scrubbed.replace(rawQuery, "[redacted-query]", ignoreCase = false)
+                    }
+                    val rawPath = parsedUri.rawPath
+                    if (!rawPath.isNullOrBlank() && rawPath.length > 1) {
+                        scrubbed = scrubbed.replace(rawPath, "/[redacted-path]", ignoreCase = false)
+                    }
                 }
             }
             return truncateSnippet(scrubbed)

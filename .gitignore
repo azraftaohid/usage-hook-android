@@ -1,18 +1,48 @@
-*.iml
-.gradle
-.kotlin
-/local.properties
-/.idea/caches
-/.idea/libraries
-/.idea/modules.xml
-/.idea/workspace.xml
-/.idea/navEditor.xml
-/.idea/assetWizardSettings.xml
-.DS_Store
-/build
-/captures
-.externalNativeBuild
-.cxx
+# Built application files
+*.apk
+*.aar
+*.ap_
+*.aab
+*.dex
+*.class
+
+# Gradle & Kotlin
+.gradle/
+.kotlin/
+build/
+gradle-app.setting
+!gradle/wrapper/gradle-wrapper.jar
+
+# Local configuration & secrets
 local.properties
+keystore.properties
+*.keystore
+*.jks
+*.p12
 .env
-debug.keystore
+.env.*
+
+# IDE / Editors
+*.iml
+*.ipr
+*.iws
+.idea/
+.vscode/
+
+# Android Studio captures, profiling & native builds
+captures/
+.externalNativeBuild/
+.cxx/
+.navigation/
+*.hprof
+
+# Logs & JVM crash dumps
+*.log
+hs_err_pid*
+replay_pid*
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+*~

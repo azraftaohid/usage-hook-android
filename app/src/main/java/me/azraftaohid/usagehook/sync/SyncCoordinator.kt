@@ -11,14 +11,14 @@ import kotlinx.serialization.json.Json
 import me.azraftaohid.usagehook.BuildConfig
 import me.azraftaohid.usagehook.data.AppSettings
 import me.azraftaohid.usagehook.data.DeliveryLogEntry
-import me.azraftaohid.usagehook.data.SettingsRepository
+import me.azraftaohid.usagehook.data.SettingsStore
 import me.azraftaohid.usagehook.data.SyncTrigger
 import me.azraftaohid.usagehook.data.UrlValidator
 import me.azraftaohid.usagehook.data.ValidationResult
 import me.azraftaohid.usagehook.usage.DailyUsageSnapshot
 import me.azraftaohid.usagehook.usage.RetentionProbeResult
+import me.azraftaohid.usagehook.usage.UsageDataSource
 import me.azraftaohid.usagehook.usage.UsageReadResult
-import me.azraftaohid.usagehook.usage.UsageStatsReader
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -42,10 +42,14 @@ sealed interface SyncOutcome {
 }
 
 class SyncCoordinator(
-    private val settingsRepository: SettingsRepository,
-    private val usageStatsReader: UsageStatsReader,
-    private val webhookClient: WebhookClient,
-    private val json: Json
+    private val settingsRepository: SettingsStore,
+    private val usageStatsReader: UsageDataSource,
+    private val webhookClient: WebhookSender,
+    private val json: Json,
+    private val clockMs: () -> Long = System::currentTimeMillis,
+    private val idGenerator: () -> String = { UUID.randomUUID().toString() },
+    private val androidSdk: Int = Build.VERSION.SDK_INT,
+    private val appVersion: String = BuildConfig.VERSION_NAME
 ) {
     private val syncMutex = Mutex()
     private val _activeTrigger = MutableStateFlow<SyncTrigger?>(null)
@@ -82,7 +86,7 @@ class SyncCoordinator(
         zoneId: ZoneId
     ): SyncOutcome {
         val settings = settingsRepository.getCurrentSettings()
-        val nowMs = System.currentTimeMillis()
+        val nowMs = clockMs()
 
         val configError = validateConfigForDelivery(settings)
         if (configError != null) {
@@ -90,7 +94,7 @@ class SyncCoordinator(
                 return SyncOutcome.Skipped(reason = configError, shouldRetry = false)
             }
             val entry = DeliveryLogEntry(
-                id = UUID.randomUUID().toString(),
+                id = idGenerator(),
                 timestampMs = nowMs,
                 trigger = trigger,
                 success = false,
@@ -122,7 +126,7 @@ class SyncCoordinator(
                 }
                 is RetentionProbeResult.Error -> {
                     val entry = DeliveryLogEntry(
-                        id = UUID.randomUUID().toString(),
+                        id = idGenerator(),
                         timestampMs = nowMs,
                         trigger = trigger,
                         success = false,
@@ -162,7 +166,7 @@ class SyncCoordinator(
             }
             is UsageReadResult.Error -> {
                 val entry = DeliveryLogEntry(
-                    id = UUID.randomUUID().toString(),
+                    id = idGenerator(),
                     timestampMs = nowMs,
                     trigger = trigger,
                     success = false,
@@ -179,8 +183,8 @@ class SyncCoordinator(
             todayIso = todayStr
         )
 
-        val syncId = UUID.randomUUID().toString()
-        val sentAtMs = System.currentTimeMillis()
+        val syncId = idGenerator()
+        val sentAtMs = clockMs()
         val payload = SyncPayload(
             syncId = syncId,
             trigger = trigger.name,
@@ -258,12 +262,12 @@ class SyncCoordinator(
 
     private suspend fun executeTestLocked(zoneId: ZoneId): SyncOutcome {
         val settings = settingsRepository.getCurrentSettings()
-        val nowMs = System.currentTimeMillis()
+        val nowMs = clockMs()
 
         val configError = validateConfigForDelivery(settings)
         if (configError != null) {
             val entry = DeliveryLogEntry(
-                id = UUID.randomUUID().toString(),
+                id = idGenerator(),
                 timestampMs = nowMs,
                 trigger = SyncTrigger.TEST,
                 success = false,
@@ -273,7 +277,7 @@ class SyncCoordinator(
             return SyncOutcome.Failure(entry = entry, shouldRetry = false)
         }
 
-        val syncId = UUID.randomUUID().toString()
+        val syncId = idGenerator()
         val payload = TestPayload(
             syncId = syncId,
             sentAt = formatIsoOffset(nowMs, zoneId),
@@ -345,7 +349,7 @@ class SyncCoordinator(
             return SyncOutcome.Skipped(reason = message, shouldRetry = false)
         }
         val entry = DeliveryLogEntry(
-            id = UUID.randomUUID().toString(),
+            id = idGenerator(),
             timestampMs = nowMs,
             trigger = trigger,
             success = false,
@@ -374,8 +378,8 @@ class SyncCoordinator(
         return DevicePayload(
             id = settings.deviceId,
             label = settings.deviceLabel,
-            androidSdk = Build.VERSION.SDK_INT,
-            appVersion = BuildConfig.VERSION_NAME
+            androidSdk = androidSdk,
+            appVersion = appVersion
         )
     }
 
@@ -428,7 +432,7 @@ class SyncCoordinator(
             todayIso: String
         ): List<DailyUsageSnapshot> {
             return snapshots.filter { snapshot ->
-                snapshot.date == todayIso || snapshot.hadObservedData
+                (!snapshot.isFinal && snapshot.date == todayIso) || snapshot.hadObservedData
             }
         }
 

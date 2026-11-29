@@ -26,12 +26,44 @@ private val Context.usageHookDataStore: DataStore<Preferences> by preferencesDat
     name = "usage_hook_settings"
 )
 
+interface SettingsStore {
+    val settingsFlow: Flow<AppSettings>
+
+    suspend fun ensureInitialized()
+
+    suspend fun getCurrentSettings(): AppSettings
+
+    suspend fun saveWebhookUrl(url: String)
+
+    suspend fun saveHeaders(headers: List<CustomHeader>)
+
+    suspend fun resetCorruptedCredentials()
+
+    suspend fun setDeviceLabel(label: String)
+
+    suspend fun setAllowInsecureHttp(enabled: Boolean)
+
+    suspend fun setAutoSyncEnabled(enabled: Boolean)
+
+    suspend fun setSyncInterval(interval: SyncInterval)
+
+    suspend fun setWifiOnly(enabled: Boolean)
+
+    suspend fun recordSyncOutcome(
+        entry: DeliveryLogEntry,
+        newLastFinalizedDate: String? = null,
+        syncedAtMs: Long? = null
+    )
+
+    suspend fun clearDeliveryLogs()
+}
+
 class SettingsRepository(
     private val dataStore: DataStore<Preferences>,
     private val cipher: CredentialCipher,
     private val json: Json,
     private val defaultDeviceLabel: String = Build.MODEL.orEmpty().ifBlank { "Android Device" }
-) {
+) : SettingsStore {
     constructor(
         context: Context,
         cipher: CredentialCipher,
@@ -42,7 +74,7 @@ class SettingsRepository(
         json = json
     )
 
-    val settingsFlow: Flow<AppSettings> = dataStore.data
+    override val settingsFlow: Flow<AppSettings> = dataStore.data
         .catch { exception ->
             if (exception is IOException) {
                 emit(emptyPreferences())
@@ -52,7 +84,7 @@ class SettingsRepository(
         }
         .map { prefs -> mapPreferencesToSettingsAndRecoverIfNeeded(prefs) }
 
-    suspend fun ensureInitialized() {
+    override suspend fun ensureInitialized() {
         dataStore.edit { prefs ->
             if (prefs[KEY_DEVICE_ID].isNullOrBlank()) {
                 prefs[KEY_DEVICE_ID] = UUID.randomUUID().toString()
@@ -63,7 +95,7 @@ class SettingsRepository(
         }
     }
 
-    suspend fun getCurrentSettings(): AppSettings {
+    override suspend fun getCurrentSettings(): AppSettings {
         ensureInitialized()
         return settingsFlow.first()
     }
@@ -73,7 +105,7 @@ class SettingsRepository(
      * When the URL differs from the previously stored URL, atomically resets lastFinalizedDate = null
      * in the same DataStore edit transaction.
      */
-    suspend fun saveWebhookUrl(url: String) {
+    override suspend fun saveWebhookUrl(url: String) {
         val trimmed = url.trim()
         dataStore.edit { prefs ->
             val currentCredentials = decodeCredentialsOrEmpty(prefs[KEY_ENCRYPTED_CREDENTIALS])
@@ -87,7 +119,7 @@ class SettingsRepository(
         }
     }
 
-    suspend fun saveHeaders(headers: List<CustomHeader>) {
+    override suspend fun saveHeaders(headers: List<CustomHeader>) {
         val sanitized = headers
             .take(UrlValidator.MAX_CUSTOM_HEADERS)
             .map { CustomHeader(name = it.name.trim(), value = it.value.trim()) }
@@ -99,7 +131,7 @@ class SettingsRepository(
         }
     }
 
-    suspend fun resetCorruptedCredentials() {
+    override suspend fun resetCorruptedCredentials() {
         cipher.resetKey()
         dataStore.edit { prefs ->
             prefs.remove(KEY_ENCRYPTED_CREDENTIALS)
@@ -107,41 +139,41 @@ class SettingsRepository(
         }
     }
 
-    suspend fun setDeviceLabel(label: String) {
+    override suspend fun setDeviceLabel(label: String) {
         val cleaned = label.trim().ifBlank { defaultDeviceLabel }
         dataStore.edit { prefs ->
             prefs[KEY_DEVICE_LABEL] = cleaned
         }
     }
 
-    suspend fun setAllowInsecureHttp(enabled: Boolean) {
+    override suspend fun setAllowInsecureHttp(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[KEY_ALLOW_INSECURE_HTTP] = enabled
         }
     }
 
-    suspend fun setAutoSyncEnabled(enabled: Boolean) {
+    override suspend fun setAutoSyncEnabled(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[KEY_AUTO_SYNC_ENABLED] = enabled
         }
     }
 
-    suspend fun setSyncInterval(interval: SyncInterval) {
+    override suspend fun setSyncInterval(interval: SyncInterval) {
         dataStore.edit { prefs ->
             prefs[KEY_SYNC_INTERVAL_HOURS] = interval.hours
         }
     }
 
-    suspend fun setWifiOnly(enabled: Boolean) {
+    override suspend fun setWifiOnly(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[KEY_WIFI_ONLY] = enabled
         }
     }
 
-    suspend fun recordSyncOutcome(
+    override suspend fun recordSyncOutcome(
         entry: DeliveryLogEntry,
-        newLastFinalizedDate: String? = null,
-        syncedAtMs: Long? = null
+        newLastFinalizedDate: String?,
+        syncedAtMs: Long?
     ) {
         dataStore.edit { prefs ->
             val existingLogs = decodeDeliveryLogs(prefs[KEY_DELIVERY_LOGS])
@@ -160,7 +192,7 @@ class SettingsRepository(
         }
     }
 
-    suspend fun clearDeliveryLogs() {
+    override suspend fun clearDeliveryLogs() {
         dataStore.edit { prefs ->
             prefs.remove(KEY_DELIVERY_LOGS)
         }
