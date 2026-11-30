@@ -9,9 +9,9 @@ import kotlinx.serialization.json.jsonPrimitive
 import me.azraftaohid.usagehook.data.CustomHeader
 import me.azraftaohid.usagehook.data.SyncTrigger
 import okhttp3.OkHttpClient
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
-import okhttp3.mockwebserver.SocketPolicy
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.SocketEffect
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -92,8 +92,8 @@ class WebhookClientTest {
         val server = MockWebServer()
         server.start()
         try {
-            server.enqueue(MockResponse().setResponseCode(200).setBody("""{"ok":true}"""))
-            server.enqueue(MockResponse().setResponseCode(204))
+            server.enqueue(MockResponse.Builder().code(200).body("""{"ok":true}""").build())
+            server.enqueue(MockResponse.Builder().code(204).build())
 
             val client = WebhookClient(appVersion = "1.0.0")
             val url = server.url("/ingest/usage").toString()
@@ -115,13 +115,13 @@ class WebhookClientTest {
 
             val req1 = server.takeRequest()
             assertEquals("POST", req1.method)
-            assertEquals("application/json; charset=utf-8", req1.getHeader("Content-Type"))
-            assertEquals("application/json", req1.getHeader("Accept"))
-            assertEquals("UsageHook/1.0.0", req1.getHeader("User-Agent"))
-            assertEquals("delivery-001", req1.getHeader(WebhookClient.DELIVERY_ID_HEADER))
-            assertEquals("secret-key-123", req1.getHeader("X-API-Key"))
-            assertEquals("homelab", req1.getHeader("X-Tenant"))
-            assertEquals(body, req1.body.readUtf8())
+            assertEquals("application/json; charset=utf-8", req1.headers["Content-Type"])
+            assertEquals("application/json", req1.headers["Accept"])
+            assertEquals("UsageHook/1.0.0", req1.headers["User-Agent"])
+            assertEquals("delivery-001", req1.headers[WebhookClient.DELIVERY_ID_HEADER])
+            assertEquals("secret-key-123", req1.headers["X-API-Key"])
+            assertEquals("homelab", req1.headers["X-Tenant"])
+            assertEquals(body, req1.body?.utf8())
 
             val res204 = client.postJson(
                 url = url,
@@ -133,7 +133,7 @@ class WebhookClientTest {
             assertTrue(res204 is WebhookDeliveryResult.Success)
             assertEquals(204, (res204 as WebhookDeliveryResult.Success).httpCode)
         } finally {
-            server.shutdown()
+            server.close()
         }
     }
 
@@ -145,8 +145,8 @@ class WebhookClientTest {
         targetServer.start()
         try {
             val targetUrl = targetServer.url("/evil-capture").toString()
-            originServer.enqueue(MockResponse().setResponseCode(301).addHeader("Location", targetUrl))
-            originServer.enqueue(MockResponse().setResponseCode(302).addHeader("Location", targetUrl))
+            originServer.enqueue(MockResponse.Builder().code(301).addHeader("Location", targetUrl).build())
+            originServer.enqueue(MockResponse.Builder().code(302).addHeader("Location", targetUrl).build())
 
             val client = WebhookClient(appVersion = "1.0.0")
             val headers = listOf(CustomHeader("X-API-Key", "super-secret-key"))
@@ -176,8 +176,8 @@ class WebhookClientTest {
             assertEquals(2, originServer.requestCount)
             assertEquals(0, targetServer.requestCount)
         } finally {
-            originServer.shutdown()
-            targetServer.shutdown()
+            originServer.close()
+            targetServer.close()
         }
     }
 
@@ -190,7 +190,7 @@ class WebhookClientTest {
             val url = server.url("/hook").toString()
 
             for (permCode in listOf(401, 404, 422)) {
-                server.enqueue(MockResponse().setResponseCode(permCode).setBody("rejected $permCode"))
+                server.enqueue(MockResponse.Builder().code(permCode).body("rejected $permCode").build())
                 val result = client.postJson(
                     url = url,
                     allowInsecureHttp = true,
@@ -203,12 +203,12 @@ class WebhookClientTest {
             }
 
             for (retryCode in listOf(408, 429, 500, 503)) {
-                val response = MockResponse().setResponseCode(retryCode).setBody("temporary $retryCode")
+                val responseBuilder = MockResponse.Builder().code(retryCode).body("temporary $retryCode")
                 if (retryCode == 408) {
                     // Prevent OkHttp's internal RetryAndFollowUpInterceptor from auto-retrying 408 once
-                    response.addHeader("Retry-After", "5")
+                    responseBuilder.addHeader("Retry-After", "5")
                 }
-                server.enqueue(response)
+                server.enqueue(responseBuilder.build())
                 val result = client.postJson(
                     url = url,
                     allowInsecureHttp = true,
@@ -220,7 +220,7 @@ class WebhookClientTest {
                 assertEquals(retryCode, (result as WebhookDeliveryResult.RetryableFailure).httpCode)
             }
         } finally {
-            server.shutdown()
+            server.close()
         }
     }
 
@@ -229,7 +229,7 @@ class WebhookClientTest {
         val server = MockWebServer()
         server.start()
         try {
-            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+            server.enqueue(MockResponse.Builder().onResponseStart(SocketEffect.Stall).build())
             val fastTimeoutOkHttp = OkHttpClient.Builder()
                 .followRedirects(false)
                 .followSslRedirects(false)
@@ -249,7 +249,7 @@ class WebhookClientTest {
             )
             assertTrue(timeoutResult is WebhookDeliveryResult.RetryableFailure)
         } finally {
-            server.shutdown()
+            server.close()
         }
 
         // Bind an ephemeral port and close immediately to reliably trigger connection refused
@@ -275,7 +275,7 @@ class WebhookClientTest {
             val url = server.url("$secretPath?$secretQuery").toString()
             val longEcho = "Backend failed calling $url and path $secretPath?$secretQuery detail: " + "z".repeat(400)
 
-            server.enqueue(MockResponse().setResponseCode(500).setBody(longEcho))
+            server.enqueue(MockResponse.Builder().code(500).body(longEcho).build())
 
             val client = WebhookClient(appVersion = "1.0.0")
             val result = client.postJson(
@@ -293,7 +293,7 @@ class WebhookClientTest {
             assertFalse(summary.contains("topsecret99"))
             assertTrue(summary.contains("[redacted-url]"))
         } finally {
-            server.shutdown()
+            server.close()
         }
     }
 
@@ -321,7 +321,7 @@ class WebhookClientTest {
             assertTrue(result is WebhookDeliveryResult.PermanentFailure)
             assertEquals(0, server.requestCount)
         } finally {
-            server.shutdown()
+            server.close()
         }
     }
 }

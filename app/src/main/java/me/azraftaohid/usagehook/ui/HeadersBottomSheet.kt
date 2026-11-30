@@ -14,9 +14,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -37,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
@@ -170,7 +168,7 @@ fun HeadersBottomSheet(
                                     modifier = Modifier.testTag("delete_header_${header.name}")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.Delete,
+                                        painter = painterResource(R.drawable.ic_delete),
                                         contentDescription = stringResource(
                                             R.string.cd_delete_header,
                                             header.name
@@ -243,7 +241,7 @@ fun HeadersBottomSheet(
                         .testTag("add_header_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Add,
+                        painter = painterResource(R.drawable.ic_add),
                         contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )

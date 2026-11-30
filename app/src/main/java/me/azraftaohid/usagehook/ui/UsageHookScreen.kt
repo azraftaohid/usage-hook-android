@@ -31,16 +31,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -78,6 +68,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -311,7 +302,7 @@ private fun PermissionBanner(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Warning,
+                    painter = painterResource(R.drawable.ic_warning),
                     contentDescription = stringResource(R.string.cd_warning_icon),
                     modifier = Modifier.size(20.dp)
                 )
@@ -366,7 +357,7 @@ private fun CredentialsRecoveryBanner(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
-                    imageVector = Icons.Filled.Lock,
+                    painter = painterResource(R.drawable.ic_lock),
                     contentDescription = stringResource(R.string.cd_warning_icon),
                     modifier = Modifier.size(20.dp)
                 )
@@ -483,7 +474,7 @@ private fun StatusAndActionsCard(
                         )
                     } else {
                         Icon(
-                            imageVector = Icons.Filled.Refresh,
+                            painter = painterResource(R.drawable.ic_sync),
                             contentDescription = stringResource(R.string.cd_refresh_icon),
                             modifier = Modifier.size(18.dp)
                         )
@@ -506,7 +497,7 @@ private fun StatusAndActionsCard(
                         )
                     } else {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            painter = painterResource(R.drawable.ic_send),
                             contentDescription = null,
                             modifier = Modifier.size(16.dp)
                         )
@@ -528,7 +519,7 @@ private fun StatusAndActionsCard(
                     modifier = Modifier.testTag("view_logs_button")
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.List,
+                        painter = painterResource(R.drawable.ic_logs),
                         contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
@@ -752,7 +743,7 @@ private fun WebhookConfigurationCard(
                                 modifier = Modifier.testTag("edit_webhook_url_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Filled.Edit,
+                                    painter = painterResource(R.drawable.ic_edit),
                                     contentDescription = stringResource(R.string.cd_edit_url),
                                     modifier = Modifier.size(16.dp)
                                 )
@@ -845,7 +836,7 @@ private fun WebhookConfigurationCard(
                             modifier = Modifier.testTag("save_device_label_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.Check,
+                                painter = painterResource(R.drawable.ic_check),
                                 contentDescription = stringResource(R.string.action_save),
                                 tint = MaterialTheme.colorScheme.primary
                             )
@@ -931,7 +922,7 @@ private fun WebhookConfigurationCard(
                             verticalAlignment = Alignment.Top
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.Warning,
+                                painter = painterResource(R.drawable.ic_warning),
                                 contentDescription = stringResource(R.string.cd_warning_icon),
                                 modifier = Modifier
                                     .padding(top = 1.dp)
@@ -1100,7 +1091,7 @@ private fun SyncScheduleCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.Settings,
+                        painter = painterResource(R.drawable.ic_settings),
                         contentDescription = stringResource(R.string.cd_open_settings),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(16.dp)
@@ -1112,7 +1103,7 @@ private fun SyncScheduleCard(
                     )
                 }
                 Icon(
-                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    painter = painterResource(R.drawable.ic_chevron_right),
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp)
