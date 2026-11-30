@@ -13,7 +13,7 @@ class UsageSyncWorker(
 
     override suspend fun doWork(): Result {
         val app = applicationContext as? UsageHookApp ?: return Result.failure()
-        val outcome = app.container.syncCoordinator.runSync(SyncTrigger.SCHEDULED)
+        val outcome = app.container.syncCoordinator.runSyncAll(SyncTrigger.AUTO)
         return mapOutcomeToWorkResult(outcome, runAttemptCount)
     }
 
@@ -21,25 +21,13 @@ class UsageSyncWorker(
         const val MAX_RETRY_ATTEMPTS = 3
 
         internal fun mapOutcomeToWorkResult(
-            outcome: SyncOutcome,
+            outcome: MultiSyncOutcome,
             runAttemptCount: Int
         ): Result {
-            return when (outcome) {
-                is SyncOutcome.Success -> Result.success()
-                is SyncOutcome.Failure -> {
-                    if (outcome.shouldRetry && runAttemptCount < MAX_RETRY_ATTEMPTS) {
-                        Result.retry()
-                    } else {
-                        Result.failure()
-                    }
-                }
-                is SyncOutcome.Skipped -> {
-                    if (outcome.shouldRetry && runAttemptCount < MAX_RETRY_ATTEMPTS) {
-                        Result.retry()
-                    } else {
-                        Result.success()
-                    }
-                }
+            return if (outcome.shouldRetry && runAttemptCount < MAX_RETRY_ATTEMPTS) {
+                Result.retry()
+            } else {
+                Result.success()
             }
         }
     }

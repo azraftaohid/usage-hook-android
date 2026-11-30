@@ -33,29 +33,38 @@ interface SettingsStore {
 
     suspend fun getCurrentSettings(): AppSettings
 
-    suspend fun saveWebhookUrl(url: String)
+    suspend fun upsertWebhook(
+        id: String? = null,
+        name: String,
+        url: String,
+        headers: List<CustomHeader> = emptyList(),
+        enabled: Boolean = true
+    ): String
 
-    suspend fun saveHeaders(headers: List<CustomHeader>)
+    suspend fun setWebhookEnabled(webhookId: String, enabled: Boolean)
 
-    suspend fun resetCorruptedCredentials()
+    suspend fun deleteWebhook(webhookId: String)
 
-    suspend fun setDeviceLabel(label: String)
+    suspend fun resetAllWatermarks()
 
-    suspend fun setAllowInsecureHttp(enabled: Boolean)
-
-    suspend fun setAutoSyncEnabled(enabled: Boolean)
-
-    suspend fun setSyncInterval(interval: SyncInterval)
-
-    suspend fun setWifiOnly(enabled: Boolean)
-
-    suspend fun recordSyncOutcome(
+    suspend fun recordWebhookDelivery(
+        webhookId: String?,
         entry: DeliveryLogEntry,
         newLastFinalizedDate: String? = null,
         syncedAtMs: Long? = null
     )
 
     suspend fun clearDeliveryLogs()
+
+    suspend fun resetCorruptedCredentials()
+
+    suspend fun setDeviceLabel(label: String)
+
+    suspend fun setAutoSyncEnabled(enabled: Boolean)
+
+    suspend fun setSyncInterval(interval: SyncInterval)
+
+    suspend fun setWifiOnly(enabled: Boolean)
 }
 
 class SettingsRepository(
@@ -101,33 +110,144 @@ class SettingsRepository(
     }
 
     /**
-     * Encrypts and stores the updated webhook URL inside the single credentials blob.
-     * When the URL differs from the previously stored URL, atomically resets lastFinalizedDate = null
-     * in the same DataStore edit transaction.
+     * Creates or updates a webhook endpoint, storing all webhook secrets as a single encrypted JSON
+     * map behind CredentialCipher. If editing an existing webhook and its URL changed, atomically
+     * resets only that webhook's lastFinalizedDate = null inside the same DataStore edit.
      */
-    override suspend fun saveWebhookUrl(url: String) {
-        val trimmed = url.trim()
+    override suspend fun upsertWebhook(
+        id: String?,
+        name: String,
+        url: String,
+        headers: List<CustomHeader>,
+        enabled: Boolean
+    ): String {
+        val cleanName = name.trim()
+        val cleanUrl = url.trim()
+        val sanitizedHeaders = headers
+            .take(UrlValidator.MAX_CUSTOM_HEADERS)
+            .map { CustomHeader(name = it.name.trim(), value = it.value.trim()) }
+        val webhookId = id?.takeIf { it.isNotBlank() } ?: UUID.randomUUID().toString()
+
         dataStore.edit { prefs ->
-            val currentCredentials = decodeCredentialsOrEmpty(prefs[KEY_ENCRYPTED_CREDENTIALS])
-            val urlChanged = currentCredentials.webhookUrl != trimmed
-            val updated = currentCredentials.copy(webhookUrl = trimmed)
-            writeEncryptedCredentials(prefs, updated)
+            val metadataList = decodeWebhookMetadata(prefs[KEY_WEBHOOK_METADATA]).toMutableList()
+            val secretsMap = decodeSecretsOrEmpty(prefs[KEY_ENCRYPTED_CREDENTIALS]).toMutableMap()
+
+            val existingIndex = metadataList.indexOfFirst { it.id == webhookId }
+            if (existingIndex >= 0) {
+                val existing = metadataList[existingIndex]
+                val urlChanged = secretsMap[webhookId]?.url != cleanUrl
+                metadataList[existingIndex] = existing.copy(
+                    name = cleanName,
+                    enabled = enabled,
+                    lastFinalizedDate = if (urlChanged) null else existing.lastFinalizedDate
+                )
+            } else {
+                metadataList.add(
+                    WebhookMetadata(
+                        id = webhookId,
+                        name = cleanName,
+                        enabled = enabled,
+                        lastFinalizedDate = null,
+                        lastSyncedAtMs = null
+                    )
+                )
+            }
+
+            secretsMap[webhookId] = WebhookSecret(url = cleanUrl, headers = sanitizedHeaders)
+            val validIds = metadataList.map { it.id }.toSet()
+            secretsMap.keys.retainAll(validIds)
+
+            prefs[KEY_WEBHOOK_METADATA] = json.encodeToString(metadataList)
+            writeEncryptedSecrets(prefs, secretsMap)
             prefs[KEY_CREDENTIALS_CORRUPTED] = false
-            if (urlChanged) {
-                prefs.remove(KEY_LAST_FINALIZED_DATE)
+        }
+
+        return webhookId
+    }
+
+    override suspend fun setWebhookEnabled(webhookId: String, enabled: Boolean) {
+        dataStore.edit { prefs ->
+            val metadataList = decodeWebhookMetadata(prefs[KEY_WEBHOOK_METADATA]).toMutableList()
+            val index = metadataList.indexOfFirst { it.id == webhookId }
+            if (index >= 0) {
+                metadataList[index] = metadataList[index].copy(enabled = enabled)
+                prefs[KEY_WEBHOOK_METADATA] = json.encodeToString(metadataList)
             }
         }
     }
 
-    override suspend fun saveHeaders(headers: List<CustomHeader>) {
-        val sanitized = headers
-            .take(UrlValidator.MAX_CUSTOM_HEADERS)
-            .map { CustomHeader(name = it.name.trim(), value = it.value.trim()) }
+    override suspend fun deleteWebhook(webhookId: String) {
         dataStore.edit { prefs ->
-            val currentCredentials = decodeCredentialsOrEmpty(prefs[KEY_ENCRYPTED_CREDENTIALS])
-            val updated = currentCredentials.copy(headers = sanitized)
-            writeEncryptedCredentials(prefs, updated)
-            prefs[KEY_CREDENTIALS_CORRUPTED] = false
+            val metadataList = decodeWebhookMetadata(prefs[KEY_WEBHOOK_METADATA])
+                .filterNot { it.id == webhookId }
+            val secretsMap = decodeSecretsOrEmpty(prefs[KEY_ENCRYPTED_CREDENTIALS]).toMutableMap()
+            secretsMap.remove(webhookId)
+
+            val validIds = metadataList.map { it.id }.toSet()
+            secretsMap.keys.retainAll(validIds)
+
+            if (metadataList.isEmpty()) {
+                prefs.remove(KEY_WEBHOOK_METADATA)
+            } else {
+                prefs[KEY_WEBHOOK_METADATA] = json.encodeToString(metadataList)
+            }
+
+            if (secretsMap.isEmpty()) {
+                prefs.remove(KEY_ENCRYPTED_CREDENTIALS)
+            } else {
+                writeEncryptedSecrets(prefs, secretsMap)
+            }
+        }
+    }
+
+    override suspend fun resetAllWatermarks() {
+        dataStore.edit { prefs ->
+            val metadataList = decodeWebhookMetadata(prefs[KEY_WEBHOOK_METADATA])
+            if (metadataList.isNotEmpty()) {
+                val reset = metadataList.map { it.copy(lastFinalizedDate = null) }
+                prefs[KEY_WEBHOOK_METADATA] = json.encodeToString(reset)
+            }
+        }
+    }
+
+    override suspend fun recordWebhookDelivery(
+        webhookId: String?,
+        entry: DeliveryLogEntry,
+        newLastFinalizedDate: String?,
+        syncedAtMs: Long?
+    ) {
+        dataStore.edit { prefs ->
+            val existingLogs = decodeDeliveryLogs(prefs[KEY_DELIVERY_LOGS])
+            val updatedLogs = (listOf(entry) + existingLogs).take(MAX_LOG_ENTRIES)
+            prefs[KEY_DELIVERY_LOGS] = json.encodeToString(updatedLogs)
+
+            if (webhookId != null && (newLastFinalizedDate != null || syncedAtMs != null)) {
+                val metadataList = decodeWebhookMetadata(prefs[KEY_WEBHOOK_METADATA]).toMutableList()
+                val index = metadataList.indexOfFirst { it.id == webhookId }
+                if (index >= 0) {
+                    val existing = metadataList[index]
+                    val currentWatermark = existing.lastFinalizedDate
+                    val nextWatermark = if (
+                        newLastFinalizedDate != null &&
+                        (currentWatermark == null || newLastFinalizedDate > currentWatermark)
+                    ) {
+                        newLastFinalizedDate
+                    } else {
+                        currentWatermark
+                    }
+                    metadataList[index] = existing.copy(
+                        lastFinalizedDate = nextWatermark,
+                        lastSyncedAtMs = syncedAtMs ?: existing.lastSyncedAtMs
+                    )
+                    prefs[KEY_WEBHOOK_METADATA] = json.encodeToString(metadataList)
+                }
+            }
+        }
+    }
+
+    override suspend fun clearDeliveryLogs() {
+        dataStore.edit { prefs ->
+            prefs.remove(KEY_DELIVERY_LOGS)
         }
     }
 
@@ -135,6 +255,7 @@ class SettingsRepository(
         cipher.resetKey()
         dataStore.edit { prefs ->
             prefs.remove(KEY_ENCRYPTED_CREDENTIALS)
+            prefs.remove(KEY_WEBHOOK_METADATA)
             prefs[KEY_CREDENTIALS_CORRUPTED] = false
         }
     }
@@ -143,12 +264,6 @@ class SettingsRepository(
         val cleaned = label.trim().ifBlank { defaultDeviceLabel }
         dataStore.edit { prefs ->
             prefs[KEY_DEVICE_LABEL] = cleaned
-        }
-    }
-
-    override suspend fun setAllowInsecureHttp(enabled: Boolean) {
-        dataStore.edit { prefs ->
-            prefs[KEY_ALLOW_INSECURE_HTTP] = enabled
         }
     }
 
@@ -170,75 +285,79 @@ class SettingsRepository(
         }
     }
 
-    override suspend fun recordSyncOutcome(
-        entry: DeliveryLogEntry,
-        newLastFinalizedDate: String?,
-        syncedAtMs: Long?
-    ) {
-        dataStore.edit { prefs ->
-            val existingLogs = decodeDeliveryLogs(prefs[KEY_DELIVERY_LOGS])
-            val updatedLogs = (listOf(entry) + existingLogs).take(MAX_LOG_ENTRIES)
-            prefs[KEY_DELIVERY_LOGS] = json.encodeToString(updatedLogs)
-
-            if (newLastFinalizedDate != null) {
-                val currentWatermark = prefs[KEY_LAST_FINALIZED_DATE]
-                if (currentWatermark == null || newLastFinalizedDate > currentWatermark) {
-                    prefs[KEY_LAST_FINALIZED_DATE] = newLastFinalizedDate
-                }
-            }
-            if (syncedAtMs != null) {
-                prefs[KEY_LAST_SYNCED_AT_MS] = syncedAtMs
-            }
-        }
-    }
-
-    override suspend fun clearDeliveryLogs() {
-        dataStore.edit { prefs ->
-            prefs.remove(KEY_DELIVERY_LOGS)
-        }
-    }
-
-    private fun writeEncryptedCredentials(
+    private fun writeEncryptedSecrets(
         prefs: MutablePreferences,
-        credentials: WebhookCredentials
+        secrets: Map<String, WebhookSecret>
     ) {
-        val plaintext = json.encodeToString(credentials)
-        prefs[KEY_ENCRYPTED_CREDENTIALS] = cipher.encrypt(plaintext)
+        val plaintext = json.encodeToString(secrets)
+        val encrypted = try {
+            cipher.encrypt(plaintext)
+        } catch (_: GeneralSecurityException) {
+            cipher.resetKey()
+            cipher.encrypt(plaintext)
+        }
+        prefs[KEY_ENCRYPTED_CREDENTIALS] = encrypted
     }
 
-    private fun decodeCredentialsOrEmpty(encrypted: String?): WebhookCredentials {
-        if (encrypted.isNullOrBlank()) return WebhookCredentials()
+    private fun decodeSecretsOrEmpty(encrypted: String?): Map<String, WebhookSecret> {
+        if (encrypted.isNullOrBlank()) return emptyMap()
         return try {
             val plaintext = cipher.decrypt(encrypted)
-            json.decodeFromString<WebhookCredentials>(plaintext)
+            json.decodeFromString<Map<String, WebhookSecret>>(plaintext)
         } catch (_: GeneralSecurityException) {
-            WebhookCredentials()
+            emptyMap()
         } catch (_: SerializationException) {
-            WebhookCredentials()
+            emptyMap()
         } catch (_: IllegalArgumentException) {
-            WebhookCredentials()
+            emptyMap()
         }
+    }
+
+    private fun decodeWebhookMetadata(raw: String?): List<WebhookMetadata> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            json.decodeFromString<List<WebhookMetadata>>(raw)
+        }.getOrDefault(emptyList())
     }
 
     private suspend fun mapPreferencesToSettingsAndRecoverIfNeeded(prefs: Preferences): AppSettings {
         val encrypted = prefs[KEY_ENCRYPTED_CREDENTIALS]
-        var credentials = WebhookCredentials()
+        var secretsMap: Map<String, WebhookSecret> = emptyMap()
         var corrupted = prefs[KEY_CREDENTIALS_CORRUPTED] ?: false
 
         if (!encrypted.isNullOrBlank()) {
             try {
                 val plaintext = cipher.decrypt(encrypted)
-                credentials = json.decodeFromString<WebhookCredentials>(plaintext)
+                secretsMap = json.decodeFromString<Map<String, WebhookSecret>>(plaintext)
                 corrupted = false
             } catch (_: GeneralSecurityException) {
                 corrupted = true
-                clearOnlyUnreadableCredentialsKey()
+                clearUnreadableCredentials()
             } catch (_: SerializationException) {
                 corrupted = true
-                clearOnlyUnreadableCredentialsKey()
+                clearUnreadableCredentials()
             } catch (_: IllegalArgumentException) {
                 corrupted = true
-                clearOnlyUnreadableCredentialsKey()
+                clearUnreadableCredentials()
+            }
+        }
+
+        val metadataList = decodeWebhookMetadata(prefs[KEY_WEBHOOK_METADATA])
+        val webhooks = if (corrupted) {
+            emptyList()
+        } else {
+            metadataList.mapNotNull { meta ->
+                secretsMap[meta.id]?.let { secret ->
+                    WebhookEndpoint(
+                        id = meta.id,
+                        name = meta.name,
+                        url = secret.url,
+                        headers = secret.headers,
+                        enabled = meta.enabled,
+                        lastFinalizedDate = meta.lastFinalizedDate,
+                        lastSyncedAtMs = meta.lastSyncedAtMs
+                    )
+                }
             }
         }
 
@@ -247,24 +366,22 @@ class SettingsRepository(
         val intervalHours = prefs[KEY_SYNC_INTERVAL_HOURS] ?: SyncInterval.DEFAULT.hours
 
         return AppSettings(
-            credentials = credentials,
+            webhooks = webhooks,
             credentialsCorrupted = corrupted,
             deviceId = deviceId,
             deviceLabel = deviceLabel,
-            allowInsecureHttp = prefs[KEY_ALLOW_INSECURE_HTTP] ?: false,
             autoSyncEnabled = prefs[KEY_AUTO_SYNC_ENABLED] ?: false,
             syncInterval = SyncInterval.fromHours(intervalHours),
             wifiOnly = prefs[KEY_WIFI_ONLY] ?: false,
-            lastFinalizedDate = prefs[KEY_LAST_FINALIZED_DATE],
-            lastSyncedAtMs = prefs[KEY_LAST_SYNCED_AT_MS],
             deliveryLogs = decodeDeliveryLogs(prefs[KEY_DELIVERY_LOGS])
         )
     }
 
-    private suspend fun clearOnlyUnreadableCredentialsKey() {
+    private suspend fun clearUnreadableCredentials() {
         runCatching {
             dataStore.edit { mutablePrefs ->
                 mutablePrefs.remove(KEY_ENCRYPTED_CREDENTIALS)
+                mutablePrefs.remove(KEY_WEBHOOK_METADATA)
                 mutablePrefs[KEY_CREDENTIALS_CORRUPTED] = true
             }
         }
@@ -278,18 +395,16 @@ class SettingsRepository(
     }
 
     companion object {
-        const val MAX_LOG_ENTRIES = 20
+        const val MAX_LOG_ENTRIES = 100
 
         private val KEY_ENCRYPTED_CREDENTIALS = stringPreferencesKey("encrypted_credentials")
+        private val KEY_WEBHOOK_METADATA = stringPreferencesKey("webhook_metadata")
         private val KEY_CREDENTIALS_CORRUPTED = booleanPreferencesKey("credentials_corrupted")
         private val KEY_DEVICE_ID = stringPreferencesKey("device_id")
         private val KEY_DEVICE_LABEL = stringPreferencesKey("device_label")
-        private val KEY_ALLOW_INSECURE_HTTP = booleanPreferencesKey("allow_insecure_http")
         private val KEY_AUTO_SYNC_ENABLED = booleanPreferencesKey("auto_sync_enabled")
         private val KEY_SYNC_INTERVAL_HOURS = longPreferencesKey("sync_interval_hours")
         private val KEY_WIFI_ONLY = booleanPreferencesKey("wifi_only")
-        private val KEY_LAST_FINALIZED_DATE = stringPreferencesKey("last_finalized_date")
-        private val KEY_LAST_SYNCED_AT_MS = longPreferencesKey("last_synced_at_ms")
         private val KEY_DELIVERY_LOGS = stringPreferencesKey("delivery_logs")
     }
 }

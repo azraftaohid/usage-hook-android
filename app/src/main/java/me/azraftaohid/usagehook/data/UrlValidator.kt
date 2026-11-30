@@ -14,6 +14,7 @@ sealed interface ValidationResult {
 object UrlValidator {
 
     const val MAX_CUSTOM_HEADERS = 5
+    const val MAX_WEBHOOK_NAME_LENGTH = 64
     private const val MAX_HEADER_NAME_LENGTH = 128
     private const val MAX_HEADER_VALUE_LENGTH = 4096
 
@@ -28,12 +29,12 @@ object UrlValidator {
         "x-usagehook-delivery-id"
     )
 
-    fun validateWebhookUrl(rawUrl: String, allowInsecureHttp: Boolean): ValidationResult {
+    fun validateWebhookUrl(rawUrl: String): ValidationResult {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) {
             return ValidationResult.Invalid("Webhook URL cannot be empty.")
         }
-        if (trimmed.any { it == '\r' || it == '\n' || it == '\u0000' || it.isWhitespace() }) {
+        if (containsUnsafeControlChars(trimmed) || trimmed.any { it.isWhitespace() }) {
             return ValidationResult.Invalid("Webhook URL cannot contain whitespace or control characters.")
         }
 
@@ -44,20 +45,10 @@ object UrlValidator {
         }
 
         val scheme = uri.scheme?.lowercase()
-            ?: return ValidationResult.Invalid("URL must start with https://.")
+            ?: return ValidationResult.Invalid("URL must start with https:// or http://.")
 
-        when (scheme) {
-            "https" -> Unit
-            "http" -> {
-                if (!allowInsecureHttp) {
-                    return ValidationResult.Invalid(
-                        "HTTPS is required. Enable 'Allow insecure HTTP' for local LAN/dev endpoints."
-                    )
-                }
-            }
-            else -> {
-                return ValidationResult.Invalid("Only https:// (or http:// when enabled) URLs are supported.")
-            }
+        if (scheme != "https" && scheme != "http") {
+            return ValidationResult.Invalid("Only https:// or http:// URLs are supported.")
         }
 
         val host = uri.host
@@ -69,6 +60,30 @@ object UrlValidator {
             return ValidationResult.Invalid("Port number must be between 1 and 65535.")
         }
 
+        return ValidationResult.Valid
+    }
+
+    fun isCleartextHttp(rawUrl: String): Boolean {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return false
+        return try {
+            URI(trimmed).scheme?.equals("http", ignoreCase = true) == true
+        } catch (_: URISyntaxException) {
+            trimmed.startsWith("http://", ignoreCase = true)
+        }
+    }
+
+    fun validateWebhookName(rawName: String): ValidationResult {
+        val name = rawName.trim()
+        if (name.isEmpty()) {
+            return ValidationResult.Invalid("Webhook name cannot be empty.")
+        }
+        if (name.length > MAX_WEBHOOK_NAME_LENGTH) {
+            return ValidationResult.Invalid("Webhook name is too long (max $MAX_WEBHOOK_NAME_LENGTH characters).")
+        }
+        if (containsUnsafeControlChars(name)) {
+            return ValidationResult.Invalid("Webhook name contains invalid control characters.")
+        }
         return ValidationResult.Valid
     }
 

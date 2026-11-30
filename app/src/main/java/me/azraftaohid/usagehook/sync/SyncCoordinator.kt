@@ -11,10 +11,12 @@ import kotlinx.serialization.json.Json
 import me.azraftaohid.usagehook.BuildConfig
 import me.azraftaohid.usagehook.data.AppSettings
 import me.azraftaohid.usagehook.data.DeliveryLogEntry
+import me.azraftaohid.usagehook.data.DeliveryOutcome
 import me.azraftaohid.usagehook.data.SettingsStore
 import me.azraftaohid.usagehook.data.SyncTrigger
 import me.azraftaohid.usagehook.data.UrlValidator
 import me.azraftaohid.usagehook.data.ValidationResult
+import me.azraftaohid.usagehook.data.WebhookEndpoint
 import me.azraftaohid.usagehook.usage.DailyUsageSnapshot
 import me.azraftaohid.usagehook.usage.RetentionProbeResult
 import me.azraftaohid.usagehook.usage.UsageDataSource
@@ -24,21 +26,34 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
 
-sealed interface SyncOutcome {
-    data class Success(
-        val entry: DeliveryLogEntry,
-        val todayForegroundMs: Long? = null
-    ) : SyncOutcome
+data class ActiveSyncState(
+    val trigger: SyncTrigger,
+    val webhookId: String? = null
+)
 
-    data class Failure(
-        val entry: DeliveryLogEntry,
-        val shouldRetry: Boolean
-    ) : SyncOutcome
+data class WebhookSyncResult(
+    val webhookId: String,
+    val webhookName: String,
+    val outcome: DeliveryOutcome,
+    val entry: DeliveryLogEntry,
+    val shouldRetry: Boolean
+)
 
-    data class Skipped(
-        val reason: String,
-        val shouldRetry: Boolean
-    ) : SyncOutcome
+data class MultiSyncOutcome(
+    val trigger: SyncTrigger,
+    val results: List<WebhookSyncResult> = emptyList(),
+    val shouldRetry: Boolean = false,
+    val skippedReason: String? = null,
+    val todayForegroundMs: Long? = null
+) {
+    val succeededCount: Int
+        get() = results.count { it.outcome == DeliveryOutcome.SUCCESS }
+
+    val failedCount: Int
+        get() = results.count { it.outcome != DeliveryOutcome.SUCCESS }
+
+    val hasAnyFailure: Boolean
+        get() = failedCount > 0
 }
 
 class SyncCoordinator(
@@ -52,229 +67,493 @@ class SyncCoordinator(
     private val appVersion: String = BuildConfig.VERSION_NAME
 ) {
     private val syncMutex = Mutex()
-    private val _activeTrigger = MutableStateFlow<SyncTrigger?>(null)
-    val activeTrigger: StateFlow<SyncTrigger?> = _activeTrigger.asStateFlow()
+    private val _activeSyncState = MutableStateFlow<ActiveSyncState?>(null)
+    val activeSyncState: StateFlow<ActiveSyncState?> = _activeSyncState.asStateFlow()
 
-    suspend fun runSync(
+    suspend fun runSyncAll(
         trigger: SyncTrigger,
         zoneId: ZoneId = ZoneId.systemDefault()
-    ): SyncOutcome = syncMutex.withLock {
+    ): MultiSyncOutcome = syncMutex.withLock {
         require(trigger != SyncTrigger.TEST) {
-            "Use runTest() for TEST webhook deliveries."
+            "Use runTestWebhook() for TEST webhook deliveries."
         }
-        _activeTrigger.value = trigger
+        _activeSyncState.value = ActiveSyncState(trigger = trigger, webhookId = null)
         try {
-            executeSyncLocked(trigger, zoneId)
+            val settings = settingsRepository.getCurrentSettings()
+            val enabledWebhooks = settings.webhooks.filter { it.enabled }
+            executeSyncForWebhooksLocked(
+                settings = settings,
+                targets = enabledWebhooks,
+                trigger = trigger,
+                singleTargetWebhook = null,
+                zoneId = zoneId
+            )
         } finally {
-            _activeTrigger.value = null
+            _activeSyncState.value = null
         }
     }
 
-    suspend fun runTest(
-        zoneId: ZoneId = ZoneId.systemDefault()
-    ): SyncOutcome = syncMutex.withLock {
-        _activeTrigger.value = SyncTrigger.TEST
-        try {
-            executeTestLocked(zoneId)
-        } finally {
-            _activeTrigger.value = null
-        }
-    }
-
-    private suspend fun executeSyncLocked(
+    suspend fun runSyncWebhook(
+        webhookId: String,
         trigger: SyncTrigger,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): MultiSyncOutcome = syncMutex.withLock {
+        require(trigger == SyncTrigger.MANUAL || trigger == SyncTrigger.BACKFILL) {
+            "runSyncWebhook only supports MANUAL or BACKFILL triggers."
+        }
+        _activeSyncState.value = ActiveSyncState(trigger = trigger, webhookId = webhookId)
+        try {
+            val settings = settingsRepository.getCurrentSettings()
+            val target = settings.webhooks.firstOrNull { it.id == webhookId }
+            if (target == null && !settings.credentialsCorrupted) {
+                return@withLock MultiSyncOutcome(
+                    trigger = trigger,
+                    shouldRetry = false,
+                    skippedReason = "Webhook not found."
+                )
+            }
+            executeSyncForWebhooksLocked(
+                settings = settings,
+                targets = listOfNotNull(target),
+                trigger = trigger,
+                singleTargetWebhook = target,
+                zoneId = zoneId
+            )
+        } finally {
+            _activeSyncState.value = null
+        }
+    }
+
+    suspend fun runTestWebhook(
+        webhookId: String,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): MultiSyncOutcome = syncMutex.withLock {
+        _activeSyncState.value = ActiveSyncState(trigger = SyncTrigger.TEST, webhookId = webhookId)
+        try {
+            executeTestWebhookLocked(webhookId = webhookId, zoneId = zoneId)
+        } finally {
+            _activeSyncState.value = null
+        }
+    }
+
+    private suspend fun executeSyncForWebhooksLocked(
+        settings: AppSettings,
+        targets: List<WebhookEndpoint>,
+        trigger: SyncTrigger,
+        singleTargetWebhook: WebhookEndpoint?,
         zoneId: ZoneId
-    ): SyncOutcome {
-        val settings = settingsRepository.getCurrentSettings()
+    ): MultiSyncOutcome {
         val nowMs = clockMs()
 
-        val configError = validateConfigForDelivery(settings)
-        if (configError != null) {
-            if (trigger == SyncTrigger.SCHEDULED) {
-                return SyncOutcome.Skipped(reason = configError, shouldRetry = false)
+        if (settings.credentialsCorrupted) {
+            val message = "Saved credentials could not be decrypted. Reset and re-enter your webhooks."
+            if (trigger != SyncTrigger.AUTO) {
+                val entry = DeliveryLogEntry(
+                    id = idGenerator(),
+                    timestampMs = nowMs,
+                    webhookId = singleTargetWebhook?.id,
+                    webhookName = singleTargetWebhook?.name ?: ALL_WEBHOOKS_LABEL,
+                    trigger = trigger,
+                    outcome = DeliveryOutcome.PERMANENT_FAILURE,
+                    message = message
+                )
+                settingsRepository.recordWebhookDelivery(
+                    webhookId = singleTargetWebhook?.id,
+                    entry = entry
+                )
             }
-            val entry = DeliveryLogEntry(
-                id = idGenerator(),
-                timestampMs = nowMs,
+            return MultiSyncOutcome(
                 trigger = trigger,
-                success = false,
-                message = configError
+                shouldRetry = false,
+                skippedReason = message
             )
-            settingsRepository.recordSyncOutcome(entry = entry)
-            return SyncOutcome.Failure(entry = entry, shouldRetry = false)
+        }
+
+        if (targets.isEmpty()) {
+            val reason = if (settings.webhooks.isEmpty()) {
+                "Configure at least one webhook before syncing."
+            } else {
+                "Enable at least one webhook before syncing."
+            }
+            if (trigger != SyncTrigger.AUTO) {
+                val entry = DeliveryLogEntry(
+                    id = idGenerator(),
+                    timestampMs = nowMs,
+                    webhookId = singleTargetWebhook?.id,
+                    webhookName = singleTargetWebhook?.name ?: ALL_WEBHOOKS_LABEL,
+                    trigger = trigger,
+                    outcome = DeliveryOutcome.PERMANENT_FAILURE,
+                    message = reason
+                )
+                settingsRepository.recordWebhookDelivery(
+                    webhookId = singleTargetWebhook?.id,
+                    entry = entry
+                )
+            }
+            return MultiSyncOutcome(
+                trigger = trigger,
+                shouldRetry = false,
+                skippedReason = reason
+            )
+        }
+
+        val allConfiguredUrls = settings.webhooks.map { it.url }
+        val validationById = targets.associate { it.id to UrlValidator.validateWebhookUrl(it.url) }
+        val validTargets = targets.filter { validationById[it.id] is ValidationResult.Valid }
+
+        if (validTargets.isEmpty()) {
+            val results = recordInvalidTargets(
+                targets = targets,
+                validationById = validationById,
+                allConfiguredUrls = allConfiguredUrls,
+                trigger = trigger
+            )
+            return MultiSyncOutcome(
+                trigger = trigger,
+                results = results,
+                shouldRetry = false
+            )
         }
 
         val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
-        val parsedWatermark = settings.lastFinalizedDate?.let {
-            runCatching { LocalDate.parse(it) }.getOrNull()
+        val todayStr = today.toString()
+
+        val watermarksById = validTargets.associate { webhook ->
+            val parsed = webhook.lastFinalizedDate?.let { raw ->
+                runCatching { LocalDate.parse(raw) }.getOrNull()
+            }
+            webhook.id to parsed
         }
 
-        val needsRetentionProbe = trigger == SyncTrigger.HISTORY ||
-            (parsedWatermark != null && parsedWatermark.isBefore(today.minusDays(1L)))
+        val needsRetentionProbe = trigger == SyncTrigger.BACKFILL ||
+            watermarksById.values.any { wm -> wm != null && wm.isBefore(today.minusDays(1L)) }
 
         val earliestRetainedDate: LocalDate? = if (needsRetentionProbe) {
             when (val probe = usageStatsReader.probeEarliestRetainedDate(nowMs = nowMs, zoneId = zoneId)) {
                 is RetentionProbeResult.Success -> probe.earliestRetainedDate
                 RetentionProbeResult.UserLocked -> {
-                    return SyncOutcome.Skipped(
-                        reason = "Device is locked; deferring usage read.",
-                        shouldRetry = true
+                    return handleUserLocked(
+                        trigger = trigger,
+                        singleTargetWebhook = singleTargetWebhook,
+                        targetDates = emptyList(),
+                        nowMs = nowMs
                     )
                 }
                 RetentionProbeResult.PermissionMissing -> {
-                    return handlePermissionMissing(trigger, nowMs)
+                    return handlePermissionMissing(
+                        trigger = trigger,
+                        singleTargetWebhook = singleTargetWebhook,
+                        nowMs = nowMs
+                    )
                 }
                 is RetentionProbeResult.Error -> {
+                    val cleanMessage = WebhookClient.sanitizeErrorSnippet(probe.message, allConfiguredUrls)
                     val entry = DeliveryLogEntry(
                         id = idGenerator(),
                         timestampMs = nowMs,
+                        webhookId = singleTargetWebhook?.id,
+                        webhookName = singleTargetWebhook?.name ?: ALL_WEBHOOKS_LABEL,
                         trigger = trigger,
-                        success = false,
-                        message = probe.message
+                        outcome = DeliveryOutcome.RETRYABLE_FAILURE,
+                        message = cleanMessage
                     )
-                    settingsRepository.recordSyncOutcome(entry = entry)
-                    return SyncOutcome.Failure(entry = entry, shouldRetry = true)
+                    settingsRepository.recordWebhookDelivery(
+                        webhookId = singleTargetWebhook?.id,
+                        entry = entry
+                    )
+                    return MultiSyncOutcome(
+                        trigger = trigger,
+                        shouldRetry = true,
+                        skippedReason = cleanMessage
+                    )
                 }
             }
         } else {
             null
         }
 
-        val candidateDates = computeCandidateDates(
-            trigger = trigger,
-            lastFinalizedDate = parsedWatermark,
-            earliestRetainedDate = earliestRetainedDate,
-            today = today
-        )
+        val candidateDatesByWebhook = validTargets.associate { webhook ->
+            webhook.id to computeCandidateDates(
+                trigger = trigger,
+                lastFinalizedDate = watermarksById[webhook.id],
+                earliestRetainedDate = earliestRetainedDate,
+                today = today
+            )
+        }
+        val unionDates = candidateDatesByWebhook.values.flatten().distinct().sorted()
 
-        val readResult = usageStatsReader.readSnapshotsForDates(
-            dates = candidateDates,
-            zoneId = zoneId,
-            nowMs = nowMs
-        )
-
-        val rawSnapshots = when (readResult) {
+        val rawSnapshots = when (
+            val readResult = usageStatsReader.readSnapshotsForDates(
+                dates = unionDates,
+                zoneId = zoneId,
+                nowMs = nowMs
+            )
+        ) {
             is UsageReadResult.Success -> readResult.snapshots
             UsageReadResult.UserLocked -> {
-                return SyncOutcome.Skipped(
-                    reason = "Device is locked; deferring usage read.",
-                    shouldRetry = true
+                return handleUserLocked(
+                    trigger = trigger,
+                    singleTargetWebhook = singleTargetWebhook,
+                    targetDates = unionDates.map { it.toString() },
+                    nowMs = nowMs
                 )
             }
             UsageReadResult.PermissionMissing -> {
-                return handlePermissionMissing(trigger, nowMs)
+                return handlePermissionMissing(
+                    trigger = trigger,
+                    singleTargetWebhook = singleTargetWebhook,
+                    nowMs = nowMs
+                )
             }
             is UsageReadResult.Error -> {
+                val cleanMessage = WebhookClient.sanitizeErrorSnippet(readResult.message, allConfiguredUrls)
                 val entry = DeliveryLogEntry(
                     id = idGenerator(),
                     timestampMs = nowMs,
+                    webhookId = singleTargetWebhook?.id,
+                    webhookName = singleTargetWebhook?.name ?: ALL_WEBHOOKS_LABEL,
+                    targetDates = unionDates.map { it.toString() },
                     trigger = trigger,
-                    success = false,
-                    message = readResult.message
+                    outcome = DeliveryOutcome.RETRYABLE_FAILURE,
+                    message = cleanMessage
                 )
-                settingsRepository.recordSyncOutcome(entry = entry)
-                return SyncOutcome.Failure(entry = entry, shouldRetry = true)
+                settingsRepository.recordWebhookDelivery(
+                    webhookId = singleTargetWebhook?.id,
+                    entry = entry
+                )
+                return MultiSyncOutcome(
+                    trigger = trigger,
+                    shouldRetry = true,
+                    skippedReason = cleanMessage
+                )
             }
         }
 
-        val todayStr = today.toString()
-        val snapshotsToSend = filterSnapshotsForDelivery(
+        val deliverableSnapshots = filterSnapshotsForDelivery(
             snapshots = rawSnapshots,
             todayIso = todayStr
         )
+        val deliverableByDate = deliverableSnapshots.associateBy { it.date }
+        val todaySnapshotMs = deliverableByDate[todayStr]?.totalAppForegroundMs
+        val devicePayload = buildDevicePayload(settings)
 
-        val syncId = idGenerator()
-        val sentAtMs = clockMs()
-        val payload = SyncPayload(
-            syncId = syncId,
-            trigger = trigger.name,
-            sentAt = formatIsoOffset(sentAtMs, zoneId),
-            device = buildDevicePayload(settings),
-            timezone = zoneId.id,
-            days = snapshotsToSend.map { it.toWirePayload(zoneId) }
-        )
-
-        val jsonBody = json.encodeToString(payload)
-        val result = webhookClient.postJson(
-            url = settings.credentials.webhookUrl,
-            allowInsecureHttp = settings.allowInsecureHttp,
-            deliveryId = syncId,
-            customHeaders = settings.credentials.headers,
-            jsonBody = jsonBody
-        )
-
-        val todaySnapshotMs = snapshotsToSend
-            .firstOrNull { it.date == todayStr }
-            ?.totalAppForegroundMs
-
-        return when (result) {
-            is WebhookDeliveryResult.Success -> {
-                val newWatermark = today.minusDays(1L).toString()
+        val results = mutableListOf<WebhookSyncResult>()
+        for (webhook in targets) {
+            val validation = validationById[webhook.id]
+            if (validation is ValidationResult.Invalid) {
+                val cleanReason = WebhookClient.sanitizeErrorSnippet(validation.reason, allConfiguredUrls)
                 val entry = DeliveryLogEntry(
-                    id = syncId,
-                    timestampMs = sentAtMs,
+                    id = idGenerator(),
+                    timestampMs = clockMs(),
+                    webhookId = webhook.id,
+                    webhookName = webhook.name,
+                    targetDates = emptyList(),
                     trigger = trigger,
-                    success = true,
-                    httpCode = result.httpCode,
-                    durationMs = result.durationMs,
-                    daysSent = snapshotsToSend.size,
-                    message = "Delivered ${snapshotsToSend.size} day(s) (HTTP ${result.httpCode})."
+                    outcome = DeliveryOutcome.PERMANENT_FAILURE,
+                    message = cleanReason
                 )
-                settingsRepository.recordSyncOutcome(
-                    entry = entry,
-                    newLastFinalizedDate = newWatermark,
-                    syncedAtMs = sentAtMs
+                settingsRepository.recordWebhookDelivery(
+                    webhookId = webhook.id,
+                    entry = entry
                 )
-                SyncOutcome.Success(entry = entry, todayForegroundMs = todaySnapshotMs)
+                results.add(
+                    WebhookSyncResult(
+                        webhookId = webhook.id,
+                        webhookName = webhook.name,
+                        outcome = DeliveryOutcome.PERMANENT_FAILURE,
+                        entry = entry,
+                        shouldRetry = false
+                    )
+                )
+                continue
             }
 
-            is WebhookDeliveryResult.RetryableFailure -> {
-                val entry = DeliveryLogEntry(
-                    id = syncId,
-                    timestampMs = sentAtMs,
-                    trigger = trigger,
-                    success = false,
-                    httpCode = result.httpCode,
-                    durationMs = result.durationMs,
-                    daysSent = snapshotsToSend.size,
-                    message = result.summary
-                )
-                settingsRepository.recordSyncOutcome(entry = entry)
-                SyncOutcome.Failure(entry = entry, shouldRetry = true)
-            }
+            val webhookDates = candidateDatesByWebhook[webhook.id].orEmpty()
+            val snapshotsToSend = webhookDates.mapNotNull { deliverableByDate[it.toString()] }
+            val targetDateStrings = snapshotsToSend.map { it.date }
 
-            is WebhookDeliveryResult.PermanentFailure -> {
-                val entry = DeliveryLogEntry(
-                    id = syncId,
-                    timestampMs = sentAtMs,
-                    trigger = trigger,
-                    success = false,
-                    httpCode = result.httpCode,
-                    durationMs = result.durationMs,
-                    daysSent = snapshotsToSend.size,
-                    message = result.summary
-                )
-                settingsRepository.recordSyncOutcome(entry = entry)
-                SyncOutcome.Failure(entry = entry, shouldRetry = false)
+            val syncId = idGenerator()
+            val sentAtMs = clockMs()
+            val payload = SyncPayload(
+                syncId = syncId,
+                trigger = trigger.name,
+                sentAt = formatIsoOffset(sentAtMs, zoneId),
+                device = devicePayload,
+                timezone = zoneId.id,
+                days = snapshotsToSend.map { it.toWirePayload(zoneId) }
+            )
+            val jsonBody = json.encodeToString(payload)
+
+            val deliveryResult = webhookClient.postJson(
+                url = webhook.url,
+                deliveryId = syncId,
+                customHeaders = webhook.headers,
+                jsonBody = jsonBody,
+                allConfiguredUrls = allConfiguredUrls
+            )
+
+            when (deliveryResult) {
+                is WebhookDeliveryResult.Success -> {
+                    val newWatermark = today.minusDays(1L).toString()
+                    val entry = DeliveryLogEntry(
+                        id = syncId,
+                        timestampMs = sentAtMs,
+                        webhookId = webhook.id,
+                        webhookName = webhook.name,
+                        targetDates = targetDateStrings,
+                        trigger = trigger,
+                        outcome = DeliveryOutcome.SUCCESS,
+                        httpCode = deliveryResult.httpCode,
+                        durationMs = deliveryResult.durationMs,
+                        daysSent = snapshotsToSend.size,
+                        message = "Delivered ${snapshotsToSend.size} day(s) (HTTP ${deliveryResult.httpCode})."
+                    )
+                    settingsRepository.recordWebhookDelivery(
+                        webhookId = webhook.id,
+                        entry = entry,
+                        newLastFinalizedDate = newWatermark,
+                        syncedAtMs = sentAtMs
+                    )
+                    results.add(
+                        WebhookSyncResult(
+                            webhookId = webhook.id,
+                            webhookName = webhook.name,
+                            outcome = DeliveryOutcome.SUCCESS,
+                            entry = entry,
+                            shouldRetry = false
+                        )
+                    )
+                }
+
+                is WebhookDeliveryResult.RetryableFailure -> {
+                    val entry = DeliveryLogEntry(
+                        id = syncId,
+                        timestampMs = sentAtMs,
+                        webhookId = webhook.id,
+                        webhookName = webhook.name,
+                        targetDates = targetDateStrings,
+                        trigger = trigger,
+                        outcome = DeliveryOutcome.RETRYABLE_FAILURE,
+                        httpCode = deliveryResult.httpCode,
+                        durationMs = deliveryResult.durationMs,
+                        daysSent = snapshotsToSend.size,
+                        message = deliveryResult.summary
+                    )
+                    settingsRepository.recordWebhookDelivery(
+                        webhookId = webhook.id,
+                        entry = entry
+                    )
+                    results.add(
+                        WebhookSyncResult(
+                            webhookId = webhook.id,
+                            webhookName = webhook.name,
+                            outcome = DeliveryOutcome.RETRYABLE_FAILURE,
+                            entry = entry,
+                            shouldRetry = true
+                        )
+                    )
+                }
+
+                is WebhookDeliveryResult.PermanentFailure -> {
+                    val entry = DeliveryLogEntry(
+                        id = syncId,
+                        timestampMs = sentAtMs,
+                        webhookId = webhook.id,
+                        webhookName = webhook.name,
+                        targetDates = targetDateStrings,
+                        trigger = trigger,
+                        outcome = DeliveryOutcome.PERMANENT_FAILURE,
+                        httpCode = deliveryResult.httpCode,
+                        durationMs = deliveryResult.durationMs,
+                        daysSent = snapshotsToSend.size,
+                        message = deliveryResult.summary
+                    )
+                    settingsRepository.recordWebhookDelivery(
+                        webhookId = webhook.id,
+                        entry = entry
+                    )
+                    results.add(
+                        WebhookSyncResult(
+                            webhookId = webhook.id,
+                            webhookName = webhook.name,
+                            outcome = DeliveryOutcome.PERMANENT_FAILURE,
+                            entry = entry,
+                            shouldRetry = false
+                        )
+                    )
+                }
             }
         }
+
+        return MultiSyncOutcome(
+            trigger = trigger,
+            results = results,
+            shouldRetry = results.any { it.shouldRetry },
+            skippedReason = null,
+            todayForegroundMs = todaySnapshotMs
+        )
     }
 
-    private suspend fun executeTestLocked(zoneId: ZoneId): SyncOutcome {
+    private suspend fun executeTestWebhookLocked(
+        webhookId: String,
+        zoneId: ZoneId
+    ): MultiSyncOutcome {
         val settings = settingsRepository.getCurrentSettings()
         val nowMs = clockMs()
 
-        val configError = validateConfigForDelivery(settings)
-        if (configError != null) {
+        if (settings.credentialsCorrupted) {
+            val message = "Saved credentials could not be decrypted. Reset and re-enter your webhooks."
             val entry = DeliveryLogEntry(
                 id = idGenerator(),
                 timestampMs = nowMs,
+                webhookId = webhookId,
+                webhookName = "",
                 trigger = SyncTrigger.TEST,
-                success = false,
-                message = configError
+                outcome = DeliveryOutcome.PERMANENT_FAILURE,
+                message = message
             )
-            settingsRepository.recordSyncOutcome(entry = entry)
-            return SyncOutcome.Failure(entry = entry, shouldRetry = false)
+            settingsRepository.recordWebhookDelivery(webhookId = webhookId, entry = entry)
+            return MultiSyncOutcome(
+                trigger = SyncTrigger.TEST,
+                shouldRetry = false,
+                skippedReason = message
+            )
+        }
+
+        val webhook = settings.webhooks.firstOrNull { it.id == webhookId }
+            ?: return MultiSyncOutcome(
+                trigger = SyncTrigger.TEST,
+                shouldRetry = false,
+                skippedReason = "Webhook not found."
+            )
+
+        val allConfiguredUrls = settings.webhooks.map { it.url }
+        val urlValidation = UrlValidator.validateWebhookUrl(webhook.url)
+        if (urlValidation is ValidationResult.Invalid) {
+            val cleanReason = WebhookClient.sanitizeErrorSnippet(urlValidation.reason, allConfiguredUrls)
+            val entry = DeliveryLogEntry(
+                id = idGenerator(),
+                timestampMs = nowMs,
+                webhookId = webhook.id,
+                webhookName = webhook.name,
+                trigger = SyncTrigger.TEST,
+                outcome = DeliveryOutcome.PERMANENT_FAILURE,
+                message = cleanReason
+            )
+            settingsRepository.recordWebhookDelivery(webhookId = webhook.id, entry = entry)
+            return MultiSyncOutcome(
+                trigger = SyncTrigger.TEST,
+                results = listOf(
+                    WebhookSyncResult(
+                        webhookId = webhook.id,
+                        webhookName = webhook.name,
+                        outcome = DeliveryOutcome.PERMANENT_FAILURE,
+                        entry = entry,
+                        shouldRetry = false
+                    )
+                ),
+                shouldRetry = false
+            )
         }
 
         val syncId = idGenerator()
@@ -284,94 +563,182 @@ class SyncCoordinator(
             device = buildDevicePayload(settings)
         )
         val jsonBody = json.encodeToString(payload)
-        val result = webhookClient.postJson(
-            url = settings.credentials.webhookUrl,
-            allowInsecureHttp = settings.allowInsecureHttp,
+        val deliveryResult = webhookClient.postJson(
+            url = webhook.url,
             deliveryId = syncId,
-            customHeaders = settings.credentials.headers,
-            jsonBody = jsonBody
+            customHeaders = webhook.headers,
+            jsonBody = jsonBody,
+            allConfiguredUrls = allConfiguredUrls
         )
 
-        return when (result) {
+        val webhookResult = when (deliveryResult) {
             is WebhookDeliveryResult.Success -> {
                 val entry = DeliveryLogEntry(
                     id = syncId,
                     timestampMs = nowMs,
+                    webhookId = webhook.id,
+                    webhookName = webhook.name,
                     trigger = SyncTrigger.TEST,
-                    success = true,
-                    httpCode = result.httpCode,
-                    durationMs = result.durationMs,
+                    outcome = DeliveryOutcome.SUCCESS,
+                    httpCode = deliveryResult.httpCode,
+                    durationMs = deliveryResult.durationMs,
                     daysSent = 0,
-                    message = "Test webhook succeeded (HTTP ${result.httpCode})."
+                    message = "Test webhook succeeded (HTTP ${deliveryResult.httpCode})."
                 )
-                settingsRepository.recordSyncOutcome(entry = entry)
-                SyncOutcome.Success(entry = entry)
+                settingsRepository.recordWebhookDelivery(webhookId = webhook.id, entry = entry)
+                WebhookSyncResult(
+                    webhookId = webhook.id,
+                    webhookName = webhook.name,
+                    outcome = DeliveryOutcome.SUCCESS,
+                    entry = entry,
+                    shouldRetry = false
+                )
             }
 
             is WebhookDeliveryResult.RetryableFailure -> {
                 val entry = DeliveryLogEntry(
                     id = syncId,
                     timestampMs = nowMs,
+                    webhookId = webhook.id,
+                    webhookName = webhook.name,
                     trigger = SyncTrigger.TEST,
-                    success = false,
-                    httpCode = result.httpCode,
-                    durationMs = result.durationMs,
+                    outcome = DeliveryOutcome.RETRYABLE_FAILURE,
+                    httpCode = deliveryResult.httpCode,
+                    durationMs = deliveryResult.durationMs,
                     daysSent = 0,
-                    message = result.summary
+                    message = deliveryResult.summary
                 )
-                settingsRepository.recordSyncOutcome(entry = entry)
-                SyncOutcome.Failure(entry = entry, shouldRetry = false)
+                settingsRepository.recordWebhookDelivery(webhookId = webhook.id, entry = entry)
+                WebhookSyncResult(
+                    webhookId = webhook.id,
+                    webhookName = webhook.name,
+                    outcome = DeliveryOutcome.RETRYABLE_FAILURE,
+                    entry = entry,
+                    shouldRetry = false
+                )
             }
 
             is WebhookDeliveryResult.PermanentFailure -> {
                 val entry = DeliveryLogEntry(
                     id = syncId,
                     timestampMs = nowMs,
+                    webhookId = webhook.id,
+                    webhookName = webhook.name,
                     trigger = SyncTrigger.TEST,
-                    success = false,
-                    httpCode = result.httpCode,
-                    durationMs = result.durationMs,
+                    outcome = DeliveryOutcome.PERMANENT_FAILURE,
+                    httpCode = deliveryResult.httpCode,
+                    durationMs = deliveryResult.durationMs,
                     daysSent = 0,
-                    message = result.summary
+                    message = deliveryResult.summary
                 )
-                settingsRepository.recordSyncOutcome(entry = entry)
-                SyncOutcome.Failure(entry = entry, shouldRetry = false)
+                settingsRepository.recordWebhookDelivery(webhookId = webhook.id, entry = entry)
+                WebhookSyncResult(
+                    webhookId = webhook.id,
+                    webhookName = webhook.name,
+                    outcome = DeliveryOutcome.PERMANENT_FAILURE,
+                    entry = entry,
+                    shouldRetry = false
+                )
             }
         }
+
+        return MultiSyncOutcome(
+            trigger = SyncTrigger.TEST,
+            results = listOf(webhookResult),
+            shouldRetry = false
+        )
+    }
+
+    private suspend fun recordInvalidTargets(
+        targets: List<WebhookEndpoint>,
+        validationById: Map<String, ValidationResult>,
+        allConfiguredUrls: List<String>,
+        trigger: SyncTrigger
+    ): List<WebhookSyncResult> {
+        val results = mutableListOf<WebhookSyncResult>()
+        for (webhook in targets) {
+            val validation = validationById[webhook.id] as? ValidationResult.Invalid ?: continue
+            val cleanReason = WebhookClient.sanitizeErrorSnippet(validation.reason, allConfiguredUrls)
+            val entry = DeliveryLogEntry(
+                id = idGenerator(),
+                timestampMs = clockMs(),
+                webhookId = webhook.id,
+                webhookName = webhook.name,
+                trigger = trigger,
+                outcome = DeliveryOutcome.PERMANENT_FAILURE,
+                message = cleanReason
+            )
+            settingsRepository.recordWebhookDelivery(
+                webhookId = webhook.id,
+                entry = entry
+            )
+            results.add(
+                WebhookSyncResult(
+                    webhookId = webhook.id,
+                    webhookName = webhook.name,
+                    outcome = DeliveryOutcome.PERMANENT_FAILURE,
+                    entry = entry,
+                    shouldRetry = false
+                )
+            )
+        }
+        return results
+    }
+
+    private suspend fun handleUserLocked(
+        trigger: SyncTrigger,
+        singleTargetWebhook: WebhookEndpoint?,
+        targetDates: List<String>,
+        nowMs: Long
+    ): MultiSyncOutcome {
+        val reason = "Device is locked; deferring usage read."
+        val entry = DeliveryLogEntry(
+            id = idGenerator(),
+            timestampMs = nowMs,
+            webhookId = singleTargetWebhook?.id,
+            webhookName = singleTargetWebhook?.name ?: ALL_WEBHOOKS_LABEL,
+            targetDates = targetDates,
+            trigger = trigger,
+            outcome = DeliveryOutcome.USER_LOCKED,
+            message = reason
+        )
+        settingsRepository.recordWebhookDelivery(
+            webhookId = singleTargetWebhook?.id,
+            entry = entry
+        )
+        return MultiSyncOutcome(
+            trigger = trigger,
+            shouldRetry = true,
+            skippedReason = reason
+        )
     }
 
     private suspend fun handlePermissionMissing(
         trigger: SyncTrigger,
+        singleTargetWebhook: WebhookEndpoint?,
         nowMs: Long
-    ): SyncOutcome {
+    ): MultiSyncOutcome {
         val message = "Usage Access permission is not granted."
-        if (trigger == SyncTrigger.SCHEDULED) {
-            return SyncOutcome.Skipped(reason = message, shouldRetry = false)
+        if (trigger != SyncTrigger.AUTO) {
+            val entry = DeliveryLogEntry(
+                id = idGenerator(),
+                timestampMs = nowMs,
+                webhookId = singleTargetWebhook?.id,
+                webhookName = singleTargetWebhook?.name ?: ALL_WEBHOOKS_LABEL,
+                trigger = trigger,
+                outcome = DeliveryOutcome.PERMANENT_FAILURE,
+                message = message
+            )
+            settingsRepository.recordWebhookDelivery(
+                webhookId = singleTargetWebhook?.id,
+                entry = entry
+            )
         }
-        val entry = DeliveryLogEntry(
-            id = idGenerator(),
-            timestampMs = nowMs,
+        return MultiSyncOutcome(
             trigger = trigger,
-            success = false,
-            message = message
+            shouldRetry = false,
+            skippedReason = message
         )
-        settingsRepository.recordSyncOutcome(entry = entry)
-        return SyncOutcome.Failure(entry = entry, shouldRetry = false)
-    }
-
-    private fun validateConfigForDelivery(settings: AppSettings): String? {
-        if (settings.credentialsCorrupted) {
-            return "Saved credentials could not be decrypted. Reset and re-enter your webhook."
-        }
-        val url = settings.credentials.webhookUrl
-        if (url.isBlank()) {
-            return "Configure a webhook URL before syncing."
-        }
-        val validation = UrlValidator.validateWebhookUrl(url, settings.allowInsecureHttp)
-        if (validation is ValidationResult.Invalid) {
-            return validation.reason
-        }
-        return null
     }
 
     private fun buildDevicePayload(settings: AppSettings): DevicePayload {
@@ -385,6 +752,7 @@ class SyncCoordinator(
 
     companion object {
         const val MAX_HISTORY_PAST_DAYS = 7L
+        private const val ALL_WEBHOOKS_LABEL = "All Webhooks"
 
         internal fun computeCandidateDates(
             trigger: SyncTrigger,
@@ -396,7 +764,7 @@ class SyncCoordinator(
             val maxRetentionStart = today.minusDays(MAX_HISTORY_PAST_DAYS)
 
             val pastDates: List<LocalDate> = when (trigger) {
-                SyncTrigger.HISTORY -> {
+                SyncTrigger.BACKFILL -> {
                     if (earliestRetainedDate == null || earliestRetainedDate.isAfter(yesterday)) {
                         emptyList()
                     } else {
@@ -406,7 +774,7 @@ class SyncCoordinator(
                 }
 
                 SyncTrigger.MANUAL,
-                SyncTrigger.SCHEDULED -> {
+                SyncTrigger.AUTO -> {
                     if (lastFinalizedDate == null) {
                         emptyList()
                     } else {

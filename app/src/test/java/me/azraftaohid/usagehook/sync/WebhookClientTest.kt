@@ -8,10 +8,10 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.azraftaohid.usagehook.data.CustomHeader
 import me.azraftaohid.usagehook.data.SyncTrigger
-import okhttp3.OkHttpClient
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.SocketEffect
+import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -28,7 +28,7 @@ class WebhookClientTest {
     }
 
     @Test
-    fun `SyncPayload and TestPayload serialize exact contract fields`() {
+    fun `SyncPayload and TestPayload serialize exact contract fields for all triggers`() {
         val zone = ZoneId.of("America/Los_Angeles")
         val device = DevicePayload(
             id = "dev-123",
@@ -36,47 +36,50 @@ class WebhookClientTest {
             androidSdk = 36,
             appVersion = "1.0.0"
         )
-        val syncPayload = SyncPayload(
-            syncId = "sync-uuid-1",
-            trigger = SyncTrigger.MANUAL.name,
-            sentAt = formatIsoOffset(1_795_973_400_000L, zone),
-            device = device,
-            timezone = zone.id,
-            days = listOf(
-                DayUsagePayload(
-                    date = "2026-11-29",
-                    windowStart = formatIsoOffset(1_795_939_200_000L, zone),
-                    windowEnd = formatIsoOffset(1_795_973_400_000L, zone),
-                    isFinal = false,
-                    totalScreenOnMs = 12_000L,
-                    totalAppForegroundMs = 10_000L,
-                    screenOnCount = 2,
-                    unlockCount = 1,
-                    apps = listOf(
-                        AppUsagePayload(
-                            packageName = "com.app.a",
-                            appName = "App A",
-                            foregroundMs = 10_000L,
-                            launchCount = 1,
-                            lastUsedAt = formatIsoOffset(1_795_973_000_000L, zone),
-                            isLaunchable = true
+
+        for (trigger in listOf(SyncTrigger.AUTO, SyncTrigger.MANUAL, SyncTrigger.BACKFILL)) {
+            val syncPayload = SyncPayload(
+                syncId = "sync-uuid-${trigger.name}",
+                trigger = trigger.name,
+                sentAt = formatIsoOffset(1_795_973_400_000L, zone),
+                device = device,
+                timezone = zone.id,
+                days = listOf(
+                    DayUsagePayload(
+                        date = "2026-11-29",
+                        windowStart = formatIsoOffset(1_795_939_200_000L, zone),
+                        windowEnd = formatIsoOffset(1_795_973_400_000L, zone),
+                        isFinal = false,
+                        totalScreenOnMs = 12_000L,
+                        totalAppForegroundMs = 10_000L,
+                        screenOnCount = 2,
+                        unlockCount = 1,
+                        apps = listOf(
+                            AppUsagePayload(
+                                packageName = "com.app.a",
+                                appName = "App A",
+                                foregroundMs = 10_000L,
+                                launchCount = 1,
+                                lastUsedAt = formatIsoOffset(1_795_973_000_000L, zone),
+                                isLaunchable = true
+                            )
                         )
                     )
                 )
             )
-        )
 
-        val syncObj = json.parseToJsonElement(json.encodeToString(syncPayload)).jsonObject
-        assertEquals("1", syncObj["schemaVersion"]?.jsonPrimitive?.content)
-        assertEquals("usage_hook.sync", syncObj["event"]?.jsonPrimitive?.content)
-        assertEquals("sync-uuid-1", syncObj["syncId"]?.jsonPrimitive?.content)
-        assertEquals("MANUAL", syncObj["trigger"]?.jsonPrimitive?.content)
-        assertEquals("America/Los_Angeles", syncObj["timezone"]?.jsonPrimitive?.content)
-        assertTrue(syncObj["sentAt"]?.jsonPrimitive?.content.orEmpty().contains("-08:00"))
-        assertEquals(1, syncObj["days"]?.jsonArray?.size)
+            val syncObj = json.parseToJsonElement(json.encodeToString(syncPayload)).jsonObject
+            assertEquals("1", syncObj["schemaVersion"]?.jsonPrimitive?.content)
+            assertEquals("usage_hook.sync", syncObj["event"]?.jsonPrimitive?.content)
+            assertEquals("sync-uuid-${trigger.name}", syncObj["syncId"]?.jsonPrimitive?.content)
+            assertEquals(trigger.name, syncObj["trigger"]?.jsonPrimitive?.content)
+            assertEquals("America/Los_Angeles", syncObj["timezone"]?.jsonPrimitive?.content)
+            assertTrue(syncObj["sentAt"]?.jsonPrimitive?.content.orEmpty().contains("-08:00"))
+            assertEquals(1, syncObj["days"]?.jsonArray?.size)
+        }
 
         val testPayload = TestPayload(
-            syncId = "sync-uuid-2",
+            syncId = "sync-uuid-test",
             sentAt = formatIsoOffset(1_795_973_400_000L, zone),
             device = device
         )
@@ -88,7 +91,7 @@ class WebhookClientTest {
     }
 
     @Test
-    fun `transmits required headers, custom headers, and JSON body on 200 and 204`() = runTest {
+    fun `transmits required headers, custom headers, and JSON body on 200 and 204 including cleartext http`() = runTest {
         val server = MockWebServer()
         server.start()
         try {
@@ -97,6 +100,7 @@ class WebhookClientTest {
 
             val client = WebhookClient(appVersion = "1.0.0")
             val url = server.url("/ingest/usage").toString()
+            assertTrue(url.startsWith("http://"))
             val body = """{"event":"usage_hook.test"}"""
             val headers = listOf(
                 CustomHeader("X-API-Key", "secret-key-123"),
@@ -105,7 +109,6 @@ class WebhookClientTest {
 
             val res200 = client.postJson(
                 url = url,
-                allowInsecureHttp = true,
                 deliveryId = "delivery-001",
                 customHeaders = headers,
                 jsonBody = body
@@ -125,7 +128,6 @@ class WebhookClientTest {
 
             val res204 = client.postJson(
                 url = url,
-                allowInsecureHttp = true,
                 deliveryId = "delivery-002",
                 customHeaders = headers,
                 jsonBody = body
@@ -153,7 +155,6 @@ class WebhookClientTest {
 
             val res301 = client.postJson(
                 url = originServer.url("/hook").toString(),
-                allowInsecureHttp = true,
                 deliveryId = "deliv-301",
                 customHeaders = headers,
                 jsonBody = "{}"
@@ -164,7 +165,6 @@ class WebhookClientTest {
 
             val res302 = client.postJson(
                 url = originServer.url("/hook").toString(),
-                allowInsecureHttp = true,
                 deliveryId = "deliv-302",
                 customHeaders = headers,
                 jsonBody = "{}"
@@ -193,7 +193,6 @@ class WebhookClientTest {
                 server.enqueue(MockResponse.Builder().code(permCode).body("rejected $permCode").build())
                 val result = client.postJson(
                     url = url,
-                    allowInsecureHttp = true,
                     deliveryId = "id-$permCode",
                     customHeaders = emptyList(),
                     jsonBody = "{}"
@@ -211,7 +210,6 @@ class WebhookClientTest {
                 server.enqueue(responseBuilder.build())
                 val result = client.postJson(
                     url = url,
-                    allowInsecureHttp = true,
                     deliveryId = "id-$retryCode",
                     customHeaders = emptyList(),
                     jsonBody = "{}"
@@ -242,7 +240,6 @@ class WebhookClientTest {
 
             val timeoutResult = client.postJson(
                 url = server.url("/timeout").toString(),
-                allowInsecureHttp = true,
                 deliveryId = "id-timeout",
                 customHeaders = emptyList(),
                 jsonBody = "{}"
@@ -257,7 +254,6 @@ class WebhookClientTest {
         val client = WebhookClient(appVersion = "1.0.0")
         val refusedResult = client.postJson(
             url = "http://127.0.0.1:$closedPort/hook",
-            allowInsecureHttp = true,
             deliveryId = "id-refused",
             customHeaders = emptyList(),
             jsonBody = "{}"
@@ -266,31 +262,39 @@ class WebhookClientTest {
     }
 
     @Test
-    fun `scrubs echoed webhook URL and path-query secrets and truncates error snippets to 256 chars`() = runTest {
+    fun `scrubs all configured webhook URLs, hosts, paths, queries, and userInfo and truncates to 256 chars`() = runTest {
         val server = MockWebServer()
         server.start()
         try {
-            val secretPath = "/ingest/secret-hook-path"
-            val secretQuery = "token=topsecret99"
-            val url = server.url("$secretPath?$secretQuery").toString()
-            val longEcho = "Backend failed calling $url and path $secretPath?$secretQuery detail: " + "z".repeat(400)
+            val targetPath = "/ingest/target-secret-path"
+            val targetQuery = "token=topsecret99"
+            val targetUrl = server.url("$targetPath?$targetQuery").toString()
+            val otherConfiguredUrl = "https://admin:pw123@other-hooks.internal:8443/private/backup-hook?apiKey=secret_abc_456&v=2"
+
+            val longEcho = "Failed calling $targetUrl and forwarding to $otherConfiguredUrl " +
+                "(host other-hooks.internal:8443 path /private/backup-hook query apiKey=secret_abc_456): " +
+                "z".repeat(300)
 
             server.enqueue(MockResponse.Builder().code(500).body(longEcho).build())
 
             val client = WebhookClient(appVersion = "1.0.0")
             val result = client.postJson(
-                url = url,
-                allowInsecureHttp = true,
-                deliveryId = "id-scrub",
+                url = targetUrl,
+                deliveryId = "id-scrub-multi",
                 customHeaders = emptyList(),
-                jsonBody = "{}"
+                jsonBody = "{}",
+                allConfiguredUrls = listOf(targetUrl, otherConfiguredUrl)
             )
 
             assertTrue(result is WebhookDeliveryResult.RetryableFailure)
             val summary = (result as WebhookDeliveryResult.RetryableFailure).summary
             assertTrue("Summary length ${summary.length} exceeded 256", summary.length <= WebhookClient.MAX_ERROR_SNIPPET_LENGTH)
-            assertFalse(summary.contains("secret-hook-path"))
+            assertFalse(summary.contains("target-secret-path"))
             assertFalse(summary.contains("topsecret99"))
+            assertFalse(summary.contains("other-hooks.internal"))
+            assertFalse(summary.contains("/private/backup-hook"))
+            assertFalse(summary.contains("secret_abc_456"))
+            assertFalse(summary.contains("admin:pw123"))
             assertTrue(summary.contains("[redacted-url]"))
         } finally {
             server.close()
@@ -298,7 +302,33 @@ class WebhookClientTest {
     }
 
     @Test
-    fun `default OkHttpClient disables redirects, configures exact timeouts, and blocks http when allowInsecureHttp is false`() = runTest {
+    fun `sanitizeErrorSnippet scrubs host, port, IPv6, path, query segments, and userInfo across multiple URLs`() {
+        val urls = listOf(
+            "https://alice:hunter2@hooks.alpha.internal:9443/v1/secret-ingest?apiKey=key_98765&mode=full",
+            "http://[fd00::42]:8080/lan/home-assistant?token=ha_token_xyz"
+        )
+        val raw = "Upstream error for hooks.alpha.internal:9443 alice:hunter2 /v1/secret-ingest " +
+            "apiKey=key_98765 and [fd00::42]:8080 fd00::42 /lan/home-assistant token=ha_token_xyz"
+
+        val scrubbed = WebhookClient.sanitizeErrorSnippet(raw, urls)
+
+        assertFalse(scrubbed.contains("hooks.alpha.internal"))
+        assertFalse(scrubbed.contains("9443"))
+        assertFalse(scrubbed.contains("alice:hunter2"))
+        assertFalse(scrubbed.contains("/v1/secret-ingest"))
+        assertFalse(scrubbed.contains("key_98765"))
+        assertFalse(scrubbed.contains("fd00::42"))
+        assertFalse(scrubbed.contains("8080"))
+        assertFalse(scrubbed.contains("/lan/home-assistant"))
+        assertFalse(scrubbed.contains("ha_token_xyz"))
+        assertTrue(scrubbed.contains("[redacted-host]"))
+        assertTrue(scrubbed.contains("[redacted]"))
+        assertTrue(scrubbed.contains("/[redacted-path]"))
+        assertTrue(scrubbed.contains("[redacted-query]"))
+    }
+
+    @Test
+    fun `default OkHttpClient disables redirects, configures exact timeouts, and permits cleartext http`() = runTest {
         val client = WebhookClient.buildDefaultClient()
         assertFalse(client.followRedirects)
         assertFalse(client.followSslRedirects)
@@ -310,16 +340,16 @@ class WebhookClientTest {
         val server = MockWebServer()
         server.start()
         try {
+            server.enqueue(MockResponse.Builder().code(200).build())
             val webhookClient = WebhookClient(okHttpClient = client, appVersion = "1.0.0")
             val result = webhookClient.postJson(
                 url = server.url("/hook").toString(),
-                allowInsecureHttp = false,
-                deliveryId = "id-http-blocked",
+                deliveryId = "id-http-allowed",
                 customHeaders = emptyList(),
                 jsonBody = "{}"
             )
-            assertTrue(result is WebhookDeliveryResult.PermanentFailure)
-            assertEquals(0, server.requestCount)
+            assertTrue(result is WebhookDeliveryResult.Success)
+            assertEquals(1, server.requestCount)
         } finally {
             server.close()
         }

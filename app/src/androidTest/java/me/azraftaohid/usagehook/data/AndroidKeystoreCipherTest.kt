@@ -46,14 +46,16 @@ class AndroidKeystoreCipherTest {
 
     @Test
     fun roundTripEncryptDecryptPreservesWebhookCredentialsWithUnicodeAndSpecialChars() {
-        val credentials = WebhookCredentials(
-            webhookUrl = "https://hooks.example.com:8443/ingest/日本語?token=abc%20123&k=v+1/2=3#frag",
-            headers = listOf(
-                CustomHeader("Authorization", "Bearer tok_+/=123-🚀"),
-                CustomHeader("X-Device-Note", "Pixel 日本語テスト")
+        val secrets = mapOf(
+            "webhook-1" to WebhookSecret(
+                url = "https://hooks.example.com:8443/ingest/日本語?token=abc%20123&k=v+1/2=3#frag",
+                headers = listOf(
+                    CustomHeader("Authorization", "Bearer tok_+/=123-🚀"),
+                    CustomHeader("X-Device-Note", "Pixel 日本語テスト")
+                )
             )
         )
-        val plaintextJson = json.encodeToString(credentials)
+        val plaintextJson = json.encodeToString(secrets)
 
         val encrypted = cipher.encrypt(plaintextJson)
         assertNotEquals(plaintextJson, encrypted)
@@ -62,15 +64,17 @@ class AndroidKeystoreCipherTest {
 
         val decryptedJson = cipher.decrypt(encrypted)
         assertEquals(plaintextJson, decryptedJson)
-        assertEquals(credentials, json.decodeFromString<WebhookCredentials>(decryptedJson))
+        assertEquals(secrets, json.decodeFromString<Map<String, WebhookSecret>>(decryptedJson))
     }
 
     @Test
     fun encryptingSamePlaintextTwiceProducesDistinctCiphertextsAndRandomGcmIvs() {
         val plaintext = json.encodeToString(
-            WebhookCredentials(
-                webhookUrl = "https://hooks.example.com/usage",
-                headers = listOf(CustomHeader("X-API-Key", "secret-token"))
+            mapOf(
+                "webhook-1" to WebhookSecret(
+                    url = "https://hooks.example.com/usage",
+                    headers = listOf(CustomHeader("X-API-Key", "secret-token"))
+                )
             )
         )
 

@@ -21,10 +21,18 @@ enum class SyncInterval(val hours: Long, val label: String) {
 
 @Serializable
 enum class SyncTrigger {
-    SCHEDULED,
+    AUTO,
     MANUAL,
-    HISTORY,
-    TEST
+    TEST,
+    BACKFILL
+}
+
+@Serializable
+enum class DeliveryOutcome {
+    SUCCESS,
+    RETRYABLE_FAILURE,
+    PERMANENT_FAILURE,
+    USER_LOCKED
 }
 
 @Serializable
@@ -34,33 +42,58 @@ data class CustomHeader(
 )
 
 @Serializable
-data class WebhookCredentials(
-    val webhookUrl: String = "",
+data class WebhookSecret(
+    val url: String,
     val headers: List<CustomHeader> = emptyList()
 )
+
+@Serializable
+data class WebhookMetadata(
+    val id: String,
+    val name: String,
+    val enabled: Boolean = true,
+    val lastFinalizedDate: String? = null,
+    val lastSyncedAtMs: Long? = null
+)
+
+data class WebhookEndpoint(
+    val id: String,
+    val name: String,
+    val url: String,
+    val headers: List<CustomHeader> = emptyList(),
+    val enabled: Boolean = true,
+    val lastFinalizedDate: String? = null,
+    val lastSyncedAtMs: Long? = null
+) {
+    val isCleartextHttp: Boolean
+        get() = UrlValidator.isCleartextHttp(url)
+}
 
 @Serializable
 data class DeliveryLogEntry(
     val id: String,
     val timestampMs: Long,
+    val webhookId: String? = null,
+    val webhookName: String = "",
+    val targetDates: List<String> = emptyList(),
     val trigger: SyncTrigger,
-    val success: Boolean,
+    val outcome: DeliveryOutcome,
     val httpCode: Int? = null,
     val durationMs: Long = 0L,
     val daysSent: Int = 0,
     val message: String = ""
-)
+) {
+    val isSuccess: Boolean
+        get() = outcome == DeliveryOutcome.SUCCESS
+}
 
 data class AppSettings(
-    val credentials: WebhookCredentials = WebhookCredentials(),
+    val webhooks: List<WebhookEndpoint> = emptyList(),
     val credentialsCorrupted: Boolean = false,
     val deviceId: String = "",
     val deviceLabel: String = "",
-    val allowInsecureHttp: Boolean = false,
     val autoSyncEnabled: Boolean = false,
     val syncInterval: SyncInterval = SyncInterval.DEFAULT,
     val wifiOnly: Boolean = false,
-    val lastFinalizedDate: String? = null,
-    val lastSyncedAtMs: Long? = null,
     val deliveryLogs: List<DeliveryLogEntry> = emptyList()
 )

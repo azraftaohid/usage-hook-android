@@ -22,7 +22,8 @@ import me.azraftaohid.usagehook.data.SyncInterval
 import me.azraftaohid.usagehook.data.SyncTrigger
 import me.azraftaohid.usagehook.data.UrlValidator
 import me.azraftaohid.usagehook.data.ValidationResult
-import me.azraftaohid.usagehook.sync.SyncOutcome
+import me.azraftaohid.usagehook.sync.ActiveSyncState
+import me.azraftaohid.usagehook.sync.MultiSyncOutcome
 import me.azraftaohid.usagehook.usage.RawEventsExportResult
 import me.azraftaohid.usagehook.usage.UsagePermissionHelper
 import java.nio.charset.StandardCharsets
@@ -42,9 +43,9 @@ data class MainUiState(
     val maskedWebhookUrl: String = "",
     val isWebhookUrlValid: Boolean = false,
     val savedUrlWarning: String? = null,
+    val isCleartextHttp: Boolean = false,
     val customHeaders: List<CustomHeader> = emptyList(),
     val deviceLabel: String = "",
-    val allowInsecureHttp: Boolean = false,
     val autoSyncEnabled: Boolean = false,
     val syncInterval: SyncInterval = SyncInterval.DEFAULT,
     val wifiOnly: Boolean = false,
@@ -79,10 +80,10 @@ class MainViewModel(
     val uiState: StateFlow<MainUiState> = combine(
         container.settingsRepository.settingsFlow,
         container.syncScheduler.observeWorkInfo(),
-        container.syncCoordinator.activeTrigger,
+        container.syncCoordinator.activeSyncState,
         ephemeralState
-    ) { settings, workInfo, activeTrigger, ephemeral ->
-        buildUiState(settings, workInfo, activeTrigger, ephemeral)
+    ) { settings, workInfo, activeSyncState, ephemeral ->
+        buildUiState(settings, workInfo, activeSyncState, ephemeral)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
@@ -114,13 +115,20 @@ class MainViewModel(
     }
 
     fun saveWebhookUrl(rawUrl: String): ValidationResult {
-        val current = uiState.value
-        val validation = UrlValidator.validateWebhookUrl(rawUrl, current.allowInsecureHttp)
+        val validation = UrlValidator.validateWebhookUrl(rawUrl)
         if (validation is ValidationResult.Invalid) {
             return validation
         }
         container.applicationScope.launch {
-            container.settingsRepository.saveWebhookUrl(rawUrl)
+            val currentSettings = container.settingsRepository.getCurrentSettings()
+            val primary = currentSettings.webhooks.firstOrNull()
+            container.settingsRepository.upsertWebhook(
+                id = primary?.id,
+                name = primary?.name ?: DEFAULT_WEBHOOK_NAME,
+                url = rawUrl,
+                headers = primary?.headers ?: emptyList(),
+                enabled = primary?.enabled ?: true
+            )
             showSnackbar("Webhook URL saved.")
         }
         return ValidationResult.Valid
@@ -141,23 +149,34 @@ class MainViewModel(
             return validation
         }
         container.applicationScope.launch {
-            container.settingsRepository.saveHeaders(existing + candidate)
+            val currentSettings = container.settingsRepository.getCurrentSettings()
+            val primary = currentSettings.webhooks.firstOrNull()
+            val currentHeaders = primary?.headers ?: emptyList()
+            container.settingsRepository.upsertWebhook(
+                id = primary?.id,
+                name = primary?.name ?: DEFAULT_WEBHOOK_NAME,
+                url = primary?.url.orEmpty(),
+                headers = currentHeaders + candidate,
+                enabled = primary?.enabled ?: true
+            )
         }
         return ValidationResult.Valid
     }
 
     fun removeCustomHeader(name: String) {
-        val updated = uiState.value.customHeaders.filterNot {
-            it.name.equals(name, ignoreCase = true)
-        }
         container.applicationScope.launch {
-            container.settingsRepository.saveHeaders(updated)
-        }
-    }
-
-    fun setAllowInsecureHttp(enabled: Boolean) {
-        container.applicationScope.launch {
-            container.settingsRepository.setAllowInsecureHttp(enabled)
+            val currentSettings = container.settingsRepository.getCurrentSettings()
+            val primary = currentSettings.webhooks.firstOrNull() ?: return@launch
+            val updated = primary.headers.filterNot {
+                it.name.equals(name, ignoreCase = true)
+            }
+            container.settingsRepository.upsertWebhook(
+                id = primary.id,
+                name = primary.name,
+                url = primary.url,
+                headers = updated,
+                enabled = primary.enabled
+            )
         }
     }
 
@@ -221,19 +240,35 @@ class MainViewModel(
 
     fun syncNow() {
         launchDelivery {
-            container.syncCoordinator.runSync(SyncTrigger.MANUAL)
+            container.syncCoordinator.runSyncAll(SyncTrigger.MANUAL)
         }
     }
 
     fun sendTest() {
         launchDelivery {
-            container.syncCoordinator.runTest()
+            val primaryId = container.settingsRepository.getCurrentSettings().webhooks.firstOrNull()?.id
+            if (primaryId == null) {
+                MultiSyncOutcome(
+                    trigger = SyncTrigger.TEST,
+                    skippedReason = "Configure a webhook URL before testing."
+                )
+            } else {
+                container.syncCoordinator.runTestWebhook(primaryId)
+            }
         }
     }
 
     fun resendHistory() {
         launchDelivery {
-            container.syncCoordinator.runSync(SyncTrigger.HISTORY)
+            val primaryId = container.settingsRepository.getCurrentSettings().webhooks.firstOrNull()?.id
+            if (primaryId == null) {
+                MultiSyncOutcome(
+                    trigger = SyncTrigger.BACKFILL,
+                    skippedReason = "Configure a webhook URL before backfilling."
+                )
+            } else {
+                container.syncCoordinator.runSyncWebhook(primaryId, SyncTrigger.BACKFILL)
+            }
         }
     }
 
@@ -271,26 +306,24 @@ class MainViewModel(
         ephemeralState.update { it.copy(snackbarMessage = null) }
     }
 
-    private fun launchDelivery(block: suspend () -> SyncOutcome) {
-        if (container.syncCoordinator.activeTrigger.value != null) return
+    private fun launchDelivery(block: suspend () -> MultiSyncOutcome) {
+        if (container.syncCoordinator.activeSyncState.value != null) return
 
         // Runs strictly in AppContainer.applicationScope so rotation/backgrounding never cancels in-flight POSTs.
         container.applicationScope.launch {
-            when (val outcome = block()) {
-                is SyncOutcome.Success -> {
-                    ephemeralState.update { state ->
-                        state.copy(
-                            todayForegroundMs = outcome.todayForegroundMs ?: state.todayForegroundMs,
-                            snackbarMessage = outcome.entry.message
-                        )
-                    }
-                }
-                is SyncOutcome.Failure -> {
-                    showSnackbar(outcome.entry.message)
-                }
-                is SyncOutcome.Skipped -> {
-                    showSnackbar(outcome.reason)
-                }
+            val outcome = block()
+            val message = when {
+                outcome.skippedReason != null -> outcome.skippedReason
+                outcome.results.size == 1 -> outcome.results.first().entry.message
+                outcome.results.isNotEmpty() ->
+                    "Synced ${outcome.succeededCount}/${outcome.results.size} webhook(s)."
+                else -> "Sync finished."
+            }
+            ephemeralState.update { state ->
+                state.copy(
+                    todayForegroundMs = outcome.todayForegroundMs ?: state.todayForegroundMs,
+                    snackbarMessage = message
+                )
             }
         }
     }
@@ -302,14 +335,15 @@ class MainViewModel(
     private fun buildUiState(
         settings: AppSettings,
         workInfo: WorkInfo?,
-        activeTrigger: SyncTrigger?,
+        activeSyncState: ActiveSyncState?,
         ephemeral: EphemeralUiState
     ): MainUiState {
-        val rawUrl = settings.credentials.webhookUrl
+        val primary = settings.webhooks.firstOrNull()
+        val rawUrl = primary?.url.orEmpty()
         val urlValidation = if (rawUrl.isBlank()) {
             null
         } else {
-            UrlValidator.validateWebhookUrl(rawUrl, settings.allowInsecureHttp)
+            UrlValidator.validateWebhookUrl(rawUrl)
         }
         val isUrlValid = !settings.credentialsCorrupted &&
             rawUrl.isNotBlank() &&
@@ -322,10 +356,10 @@ class MainViewModel(
         }
 
         // Most recent non-test sync determines failure visibility even when WorkManager
-        // re-enqueues the PeriodicWorkRequest after Result.failure().
+        // re-enqueues the PeriodicWorkRequest after retryable failures.
         val latestSyncEntry = settings.deliveryLogs.firstOrNull { it.trigger != SyncTrigger.TEST }
-        val lastSyncFailed = latestSyncEntry != null && !latestSyncEntry.success
-        val isSyncing = activeTrigger != null
+        val lastSyncFailed = latestSyncEntry != null && !latestSyncEntry.isSuccess
+        val isSyncing = activeSyncState != null
 
         val statusPillType = when {
             !ephemeral.hasUsagePermission -> StatusPillType.PERMISSION_NEEDED
@@ -354,18 +388,18 @@ class MainViewModel(
             maskedWebhookUrl = UrlValidator.maskWebhookUrl(rawUrl),
             isWebhookUrlValid = isUrlValid,
             savedUrlWarning = savedUrlWarning,
-            customHeaders = settings.credentials.headers,
+            isCleartextHttp = primary?.isCleartextHttp ?: false,
+            customHeaders = primary?.headers ?: emptyList(),
             deviceLabel = settings.deviceLabel,
-            allowInsecureHttp = settings.allowInsecureHttp,
             autoSyncEnabled = settings.autoSyncEnabled,
             syncInterval = settings.syncInterval,
             wifiOnly = settings.wifiOnly,
-            lastSyncedAtMs = settings.lastSyncedAtMs,
+            lastSyncedAtMs = settings.webhooks.mapNotNull { it.lastSyncedAtMs }.maxOrNull(),
             todayForegroundMs = ephemeral.todayForegroundMs,
             nextScheduledAtMs = nextScheduleMs,
             deliveryLogs = settings.deliveryLogs,
             isSyncing = isSyncing,
-            activeTrigger = activeTrigger,
+            activeTrigger = activeSyncState?.trigger,
             statusPillType = statusPillType,
             lastFailedHttpCode = if (lastSyncFailed) latestSyncEntry.httpCode else null,
             snackbarMessage = ephemeral.snackbarMessage
@@ -373,6 +407,8 @@ class MainViewModel(
     }
 
     companion object {
+        private const val DEFAULT_WEBHOOK_NAME = "Default Webhook"
+
         fun provideFactory(
             appContext: Context,
             container: AppContainer

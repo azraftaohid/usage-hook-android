@@ -135,12 +135,12 @@ private fun DeliveryLogRow(
     entry: DeliveryLogEntry,
     formattedTime: String
 ) {
-    val badgeBg = if (entry.success) {
+    val badgeBg = if (entry.isSuccess) {
         MaterialTheme.colorScheme.primaryContainer
     } else {
         MaterialTheme.colorScheme.errorContainer
     }
-    val badgeFg = if (entry.success) {
+    val badgeFg = if (entry.isSuccess) {
         MaterialTheme.colorScheme.onPrimaryContainer
     } else {
         MaterialTheme.colorScheme.onErrorContainer
@@ -168,10 +168,10 @@ private fun DeliveryLogRow(
                 ) {
                     Icon(
                         painter = painterResource(
-                            if (entry.success) R.drawable.ic_check_circle else R.drawable.ic_warning
+                            if (entry.isSuccess) R.drawable.ic_check_circle else R.drawable.ic_warning
                         ),
                         contentDescription = stringResource(R.string.cd_status_icon),
-                        tint = if (entry.success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                        tint = if (entry.isSuccess) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(16.dp)
                     )
                     Surface(
@@ -186,7 +186,7 @@ private fun DeliveryLogRow(
                         )
                     }
                     val statusCodeLabel = entry.httpCode?.let { "HTTP $it" }
-                        ?: if (entry.success) "OK" else "ERR"
+                        ?: if (entry.isSuccess) "OK" else "ERR"
                     Text(
                         text = statusCodeLabel,
                         style = MaterialTheme.typography.labelSmall.copy(
@@ -212,6 +212,7 @@ private fun DeliveryLogRow(
             }
 
             val metaParts = buildList {
+                if (entry.webhookName.isNotBlank()) add(entry.webhookName)
                 if (entry.durationMs > 0L) add("${entry.durationMs}ms")
                 if (entry.daysSent > 0) add("${entry.daysSent}d")
                 add("id:${entry.id.take(8)}")

@@ -219,8 +219,7 @@ fun UsageHookScreen(
                     uiState = uiState,
                     onSaveWebhookUrl = { viewModel.saveWebhookUrl(it) },
                     onSaveDeviceLabel = { viewModel.saveDeviceLabel(it) },
-                    onManageHeaders = { showHeadersSheet = true },
-                    onToggleAllowInsecureHttp = { viewModel.setAllowInsecureHttp(it) }
+                    onManageHeaders = { showHeadersSheet = true }
                 )
 
                 // 5. Sync Schedule Card
@@ -632,8 +631,7 @@ private fun WebhookConfigurationCard(
     uiState: MainUiState,
     onSaveWebhookUrl: (String) -> ValidationResult,
     onSaveDeviceLabel: (String) -> Unit,
-    onManageHeaders: () -> Unit,
-    onToggleAllowInsecureHttp: (Boolean) -> Unit
+    onManageHeaders: () -> Unit
 ) {
     val focusManager = LocalFocusManager.current
     var isEditingUrl by rememberSaveable { mutableStateOf(false) }
@@ -881,58 +879,34 @@ private fun WebhookConfigurationCard(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-            // Allow insecure HTTP switch + inline warning
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            // Cleartext HTTP inline warning
+            AnimatedVisibility(
+                visible = uiState.isCleartextHttp,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = stringResource(R.string.allow_insecure_http_title),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 12.dp)
-                    )
-                    Switch(
-                        checked = uiState.allowInsecureHttp,
-                        onCheckedChange = onToggleAllowInsecureHttp,
-                        modifier = Modifier.testTag("allow_insecure_http_switch")
-                    )
-                }
-
-                AnimatedVisibility(
-                    visible = uiState.allowInsecureHttp,
-                    enter = fadeIn() + expandVertically(),
-                    exit = fadeOut() + shrinkVertically()
-                ) {
-                    Surface(
-                        shape = MaterialTheme.shapes.small,
-                        color = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                        modifier = Modifier.fillMaxWidth()
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top
                     ) {
-                        Row(
-                            modifier = Modifier.padding(10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_warning),
-                                contentDescription = stringResource(R.string.cd_warning_icon),
-                                modifier = Modifier
-                                    .padding(top = 1.dp)
-                                    .size(16.dp)
-                            )
-                            Text(
-                                text = stringResource(R.string.allow_insecure_http_warning),
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
+                        Icon(
+                            painter = painterResource(R.drawable.ic_warning),
+                            contentDescription = stringResource(R.string.cd_warning_icon),
+                            modifier = Modifier
+                                .padding(top = 1.dp)
+                                .size(16.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.allow_insecure_http_warning),
+                            style = MaterialTheme.typography.bodySmall
+                        )
                     }
                 }
             }
