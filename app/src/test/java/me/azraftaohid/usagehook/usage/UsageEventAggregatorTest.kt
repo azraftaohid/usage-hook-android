@@ -5,9 +5,11 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import java.util.concurrent.TimeUnit
 
 class UsageEventAggregatorTest {
 
@@ -547,5 +549,266 @@ class UsageEventAggregatorTest {
             snapshot.apps[1]
         )
         assertEquals(snapshot.apps.sumOf { it.foregroundMs }, snapshot.totalAppForegroundMs)
+    }
+
+    @Test
+    fun `multiple concurrent instances of same package and className distinguished by instanceId stay open until last closes`() {
+        val events = listOf(
+            RawUsageEvent("com.app.docs", 1_000L, UsageEventType.ACTIVITY_RESUMED, "DocActivity", instanceId = 101),
+            RawUsageEvent("com.app.docs", 5_000L, UsageEventType.ACTIVITY_RESUMED, "DocActivity", instanceId = 202),
+            // Closing instance 101 must NOT close the package while instance 202 is still open
+            RawUsageEvent("com.app.docs", 8_000L, UsageEventType.ACTIVITY_PAUSED, "DocActivity", instanceId = 101),
+            // Instance 202 closes with null className; matching by instanceId still closes cleanly
+            RawUsageEvent("com.app.docs", 16_000L, UsageEventType.ACTIVITY_PAUSED, className = null, instanceId = 202),
+            // Negative identityHashCode instanceId must also be treated as non-zero
+            RawUsageEvent("com.app.neg", 20_000L, UsageEventType.ACTIVITY_RESUMED, "NegActivity", instanceId = -42),
+            RawUsageEvent("com.app.neg", 25_000L, UsageEventType.ACTIVITY_PAUSED, "NegActivity", instanceId = -42)
+        )
+
+        val snapshot = UsageEventAggregator.aggregate(
+            events = events,
+            date = "2026-11-29",
+            timezone = "UTC",
+            windowStartMs = 0L,
+            windowEndMs = 60_000L,
+            isFinal = true
+        )
+
+        assertEquals(2, snapshot.apps.size)
+        assertEquals("com.app.docs", snapshot.apps[0].packageName)
+        assertEquals(15_000L, snapshot.apps[0].foregroundMs)
+        assertEquals(1, snapshot.apps[0].launchCount)
+        assertEquals(16_000L, snapshot.apps[0].lastUsedMs)
+        assertEquals("com.app.neg", snapshot.apps[1].packageName)
+        assertEquals(5_000L, snapshot.apps[1].foregroundMs)
+        assertEquals(1, snapshot.apps[1].launchCount)
+        assertEquals(25_000L, snapshot.apps[1].lastUsedMs)
+        assertEquals(20_000L, snapshot.totalAppForegroundMs)
+        assertEquals(snapshot.apps.sumOf { it.foregroundMs }, snapshot.totalAppForegroundMs)
+    }
+
+    @Test
+    fun `instanceId zero falls back to packageName and className tracking`() {
+        val events = listOf(
+            RawUsageEvent("com.app.legacy", 1_000L, UsageEventType.ACTIVITY_RESUMED, "ActivityOne", instanceId = 0),
+            RawUsageEvent("com.app.legacy", 4_000L, UsageEventType.ACTIVITY_RESUMED, "ActivityTwo", instanceId = 0),
+            // Stray pause for an unrelated className must not close the active session
+            RawUsageEvent("com.app.legacy", 5_000L, UsageEventType.ACTIVITY_PAUSED, "Unrelated", instanceId = 0),
+            // Closing ActivityOne keeps package open while ActivityTwo remains open
+            RawUsageEvent("com.app.legacy", 6_000L, UsageEventType.ACTIVITY_PAUSED, "ActivityOne", instanceId = 0),
+            RawUsageEvent("com.app.legacy", 11_000L, UsageEventType.ACTIVITY_PAUSED, "ActivityTwo", instanceId = 0)
+        )
+
+        val snapshot = UsageEventAggregator.aggregate(
+            events = events,
+            date = "2026-11-29",
+            timezone = "UTC",
+            windowStartMs = 0L,
+            windowEndMs = 60_000L,
+            isFinal = true
+        )
+
+        assertEquals(1, snapshot.apps.size)
+        assertEquals("com.app.legacy", snapshot.apps[0].packageName)
+        assertEquals(10_000L, snapshot.apps[0].foregroundMs)
+        assertEquals(1, snapshot.apps[0].launchCount)
+        assertEquals(11_000L, snapshot.apps[0].lastUsedMs)
+        assertEquals(10_000L, snapshot.totalAppForegroundMs)
+        assertEquals(snapshot.apps.sumOf { it.foregroundMs }, snapshot.totalAppForegroundMs)
+    }
+
+    @Test
+    fun `ACTIVITY_STOPPED closes open activity when ACTIVITY_PAUSED is absent`() {
+        val events = listOf(
+            // Non-zero instanceId closed solely via ACTIVITY_STOPPED
+            RawUsageEvent("com.app.byid", 2_000L, UsageEventType.ACTIVITY_RESUMED, "Main", instanceId = 777),
+            RawUsageEvent("com.app.byid", 12_000L, UsageEventType.ACTIVITY_STOPPED, "Main", instanceId = 777),
+            // Fallback className (instanceId == 0) closed solely via ACTIVITY_STOPPED
+            RawUsageEvent("com.app.byclass", 20_000L, UsageEventType.ACTIVITY_RESUMED, "Viewer", instanceId = 0),
+            RawUsageEvent("com.app.byclass", 35_000L, UsageEventType.ACTIVITY_STOPPED, "Viewer", instanceId = 0)
+        )
+
+        val snapshot = UsageEventAggregator.aggregate(
+            events = events,
+            date = "2026-11-29",
+            timezone = "UTC",
+            windowStartMs = 0L,
+            windowEndMs = 120_000L,
+            isFinal = true
+        )
+
+        val byPkg = snapshot.apps.associateBy { it.packageName }
+        assertEquals(setOf("com.app.byid", "com.app.byclass"), byPkg.keys)
+        assertEquals(10_000L, byPkg["com.app.byid"]?.foregroundMs)
+        assertEquals(12_000L, byPkg["com.app.byid"]?.lastUsedMs)
+        assertEquals(15_000L, byPkg["com.app.byclass"]?.foregroundMs)
+        assertEquals(35_000L, byPkg["com.app.byclass"]?.lastUsedMs)
+        assertEquals(25_000L, snapshot.totalAppForegroundMs)
+        assertEquals(snapshot.apps.sumOf { it.foregroundMs }, snapshot.totalAppForegroundMs)
+    }
+
+    @Test
+    fun `midnight-crossing lookback session clamps credited duration strictly to half-open window`() {
+        val zone = ZoneId.of("UTC")
+        val day = LocalDate.of(2026, 11, 29)
+        val windowStart = day.atStartOfDay(zone).toInstant().toEpochMilli()
+        val windowEnd = windowStart + TimeUnit.HOURS.toMillis(1) // partial day: 00:00..01:00
+
+        // Session started 90m before midnight (within 2h lookback) and ended 30m after windowEnd
+        val startedBeforeMidnight = windowStart - TimeUnit.MINUTES.toMillis(90)
+        val pausedAfterWindowEnd = windowEnd + TimeUnit.MINUTES.toMillis(30)
+
+        val events = listOf(
+            RawUsageEvent("android", startedBeforeMidnight, UsageEventType.SCREEN_INTERACTIVE),
+            RawUsageEvent("com.app.stream", startedBeforeMidnight, UsageEventType.ACTIVITY_RESUMED, "Player", instanceId = 31),
+            RawUsageEvent("com.app.stream", pausedAfterWindowEnd, UsageEventType.ACTIVITY_PAUSED, "Player", instanceId = 31),
+            RawUsageEvent("android", pausedAfterWindowEnd, UsageEventType.SCREEN_NON_INTERACTIVE)
+        )
+
+        val snapshot = UsageEventAggregator.aggregate(
+            events = events,
+            date = day.toString(),
+            timezone = zone.id,
+            windowStartMs = windowStart,
+            windowEndMs = windowEnd,
+            isFinal = false
+        )
+
+        assertTrue(snapshot.hadObservedData)
+        assertEquals(1, snapshot.apps.size)
+        assertEquals(TimeUnit.HOURS.toMillis(1), snapshot.apps[0].foregroundMs)
+        assertEquals(0, snapshot.apps[0].launchCount)
+        assertEquals(windowEnd, snapshot.apps[0].lastUsedMs)
+        assertEquals(TimeUnit.HOURS.toMillis(1), snapshot.totalAppForegroundMs)
+        assertEquals(TimeUnit.HOURS.toMillis(1), snapshot.totalScreenOnMs)
+        assertEquals(0, snapshot.screenOnCount)
+        assertEquals(snapshot.apps.sumOf { it.foregroundMs }, snapshot.totalAppForegroundMs)
+    }
+
+    @Test
+    fun `aggregateWindows carries multi-hour midnight-crossing session across contiguous days in one pass`() {
+        val zone = ZoneId.of("UTC")
+        val day1 = LocalDate.of(2026, 11, 27)
+        val day2 = LocalDate.of(2026, 11, 28)
+        val day3 = LocalDate.of(2026, 11, 29)
+
+        val d1Start = day1.atStartOfDay(zone).toInstant().toEpochMilli()
+        val d2Start = day2.atStartOfDay(zone).toInstant().toEpochMilli()
+        val d3Start = day3.atStartOfDay(zone).toInstant().toEpochMilli()
+        val d3End = d3Start + TimeUnit.HOURS.toMillis(12)
+
+        // Started 4 hours before midnight (beyond 2h lookback) on day1, stopped at 01:30 on day2
+        val startedAt2000 = d2Start - TimeUnit.HOURS.toMillis(4)
+        val stoppedAt0130 = d2Start + TimeUnit.MINUTES.toMillis(90)
+
+        val events = listOf(
+            RawUsageEvent("android", startedAt2000, UsageEventType.SCREEN_INTERACTIVE),
+            RawUsageEvent("com.app.movie", startedAt2000, UsageEventType.ACTIVITY_RESUMED, "Movie", instanceId = 55),
+            RawUsageEvent("com.app.movie", stoppedAt0130, UsageEventType.ACTIVITY_STOPPED, "Movie", instanceId = 55),
+            RawUsageEvent("android", stoppedAt0130, UsageEventType.SCREEN_NON_INTERACTIVE),
+            RawUsageEvent("android", d3Start + 10_000L, UsageEventType.SCREEN_INTERACTIVE),
+            RawUsageEvent("com.app.news", d3Start + 10_000L, UsageEventType.ACTIVITY_RESUMED, "Feed", instanceId = 88),
+            RawUsageEvent("com.app.news", d3Start + 70_000L, UsageEventType.ACTIVITY_PAUSED, "Feed", instanceId = 88),
+            RawUsageEvent("android", d3Start + 70_000L, UsageEventType.SCREEN_NON_INTERACTIVE)
+        )
+
+        val windows = listOf(
+            AggregationWindow(day1.toString(), zone.id, d1Start, d2Start, isFinal = true),
+            AggregationWindow(day2.toString(), zone.id, d2Start, d3Start, isFinal = true),
+            AggregationWindow(day3.toString(), zone.id, d3Start, d3End, isFinal = false)
+        )
+
+        val snapshots = UsageEventAggregator.aggregateWindows(events = events, windows = windows)
+
+        assertEquals(3, snapshots.size)
+
+        // Day 1: 4 hours before midnight
+        assertEquals(TimeUnit.HOURS.toMillis(4), snapshots[0].totalAppForegroundMs)
+        assertEquals(TimeUnit.HOURS.toMillis(4), snapshots[0].totalScreenOnMs)
+        assertEquals(1, snapshots[0].apps[0].launchCount)
+        assertEquals(d2Start, snapshots[0].apps[0].lastUsedMs)
+        assertEquals(snapshots[0].apps.sumOf { it.foregroundMs }, snapshots[0].totalAppForegroundMs)
+
+        // Day 2: 1.5 hours carried across midnight without re-counting launch
+        assertEquals(TimeUnit.MINUTES.toMillis(90), snapshots[1].totalAppForegroundMs)
+        assertEquals(TimeUnit.MINUTES.toMillis(90), snapshots[1].totalScreenOnMs)
+        assertEquals(0, snapshots[1].apps[0].launchCount)
+        assertEquals(stoppedAt0130, snapshots[1].apps[0].lastUsedMs)
+        assertEquals(snapshots[1].apps.sumOf { it.foregroundMs }, snapshots[1].totalAppForegroundMs)
+
+        // Day 3: 60s normal session
+        assertEquals(60_000L, snapshots[2].totalAppForegroundMs)
+        assertEquals(1, snapshots[2].apps[0].launchCount)
+        assertEquals(snapshots[2].apps.sumOf { it.foregroundMs }, snapshots[2].totalAppForegroundMs)
+    }
+
+    @Test
+    fun `readRecentSnapshots uses 2h lookback constant, single pass date list, and trims leading pruned days`() {
+        assertEquals(TimeUnit.HOURS.toMillis(2), UsageStatsReader.LOOKBACK_WINDOW_MS)
+
+        val zone = ZoneId.of("UTC")
+        val nowMs = Instant.parse("2026-11-30T14:00:00Z").toEpochMilli()
+        val today = LocalDate.of(2026, 11, 30)
+
+        assertEquals(
+            (6 downTo 0).map { today.minusDays(it.toLong()) },
+            UsageStatsReader.buildRecentDates(maxDays = 7, zoneId = zone, nowMs = nowMs)
+        )
+        assertEquals(
+            (6 downTo 0).map { today.minusDays(it.toLong()) },
+            UsageStatsReader.buildRecentDates(maxDays = 14, zoneId = zone, nowMs = nowMs)
+        )
+        assertTrue(UsageStatsReader.buildRecentDates(maxDays = 0, zoneId = zone, nowMs = nowMs).isEmpty())
+
+        var readCalls = 0
+        var requestedDates: List<LocalDate> = emptyList()
+        val dataSource = object : UsageDataSource {
+            override fun probeEarliestRetainedDate(nowMs: Long, zoneId: ZoneId) =
+                RetentionProbeResult.Success(null)
+
+            override fun readSnapshotsForDates(
+                dates: List<LocalDate>,
+                zoneId: ZoneId,
+                nowMs: Long
+            ): UsageReadResult {
+                readCalls++
+                requestedDates = dates
+                return UsageReadResult.Success(
+                    dates.map { date ->
+                        val start = date.atStartOfDay(zoneId).toInstant().toEpochMilli()
+                        val end = minOf(date.plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli(), nowMs)
+                        val isFinal = date.isBefore(today)
+                        // Simulate 4-day OEM retention: D-6..D-4 pruned (hadObservedData = false)
+                        val observed = !date.isBefore(today.minusDays(3))
+                        DailyUsageSnapshot(
+                            date = date.toString(),
+                            timezone = zoneId.id,
+                            windowStartMs = start,
+                            windowEndMs = end,
+                            isFinal = isFinal,
+                            totalScreenOnMs = if (observed) 10_000L else 0L,
+                            totalAppForegroundMs = if (observed) 5_000L else 0L,
+                            screenOnCount = if (observed) 1 else 0,
+                            unlockCount = if (observed) 1 else 0,
+                            hadObservedData = observed,
+                            apps = emptyList()
+                        )
+                    }
+                )
+            }
+
+            override fun readTodayTotalMs(zoneId: ZoneId, nowMs: Long): Long? = 5_000L
+            override fun readRawEventsForDebugExport(nowMs: Long) = RawEventsExportResult.Error("unused")
+        }
+
+        val result = dataSource.readRecentSnapshots(maxDays = 7, zoneId = zone, nowMs = nowMs)
+        assertTrue(result is UsageReadResult.Success)
+        assertEquals(1, readCalls)
+        assertEquals(7, requestedDates.size)
+        val returnedDates = (result as UsageReadResult.Success).snapshots.map { it.date }
+        assertEquals(
+            listOf("2026-11-27", "2026-11-28", "2026-11-29", "2026-11-30"),
+            returnedDates
+        )
     }
 }

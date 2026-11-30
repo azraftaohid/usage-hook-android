@@ -21,7 +21,16 @@ data class RawUsageEvent(
     val packageName: String,
     val timestampMs: Long,
     val type: UsageEventType,
-    val className: String? = null
+    val className: String? = null,
+    val instanceId: Int = 0
+)
+
+data class AggregationWindow(
+    val date: String,
+    val timezone: String,
+    val windowStartMs: Long,
+    val windowEndMs: Long,
+    val isFinal: Boolean
 )
 
 data class ResolvedAppMetadata(

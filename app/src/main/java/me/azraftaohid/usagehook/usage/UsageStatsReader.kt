@@ -54,6 +54,24 @@ interface UsageDataSource {
         nowMs: Long = System.currentTimeMillis()
     ): UsageReadResult
 
+    fun readRecentSnapshots(
+        maxDays: Int = UsageStatsReader.DEFAULT_RECENT_DAYS,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        nowMs: Long = System.currentTimeMillis()
+    ): UsageReadResult {
+        val dates = UsageStatsReader.buildRecentDates(
+            maxDays = maxDays,
+            zoneId = zoneId,
+            nowMs = nowMs
+        )
+        return when (val result = readSnapshotsForDates(dates, zoneId, nowMs)) {
+            is UsageReadResult.Success -> UsageReadResult.Success(
+                result.snapshots.dropWhile { it.isFinal && !it.hadObservedData }
+            )
+            else -> result
+        }
+    }
+
     fun readTodayTotalMs(
         zoneId: ZoneId = ZoneId.systemDefault(),
         nowMs: Long = System.currentTimeMillis()
@@ -166,34 +184,51 @@ class UsageStatsReader(
             val rawEvents = queryRawEvents(usageStatsManager, queryStartMs, queryEndMs)
                 ?: return UsageReadResult.UserLocked
 
-            val snapshots = sortedDates.map { date ->
+            val windows = sortedDates.map { date ->
                 val dayStartMs = date.atStartOfDay(zoneId).toInstant().toEpochMilli()
                 val nextMidnightMs = date.plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
                 val effectiveWindowEndMs = minOf(nextMidnightMs, nowMs)
                 val isFinal = date.isBefore(today) && nextMidnightMs <= nowMs
-                val seedStartMs = (dayStartMs - LOOKBACK_WINDOW_MS).coerceAtLeast(0L)
 
-                val dayEvents = rawEvents.filter {
-                    it.timestampMs >= seedStartMs && it.timestampMs < effectiveWindowEndMs
-                }
-
-                UsageEventAggregator.aggregate(
-                    events = dayEvents,
+                AggregationWindow(
                     date = date.toString(),
                     timezone = zoneId.id,
                     windowStartMs = dayStartMs,
                     windowEndMs = effectiveWindowEndMs,
-                    isFinal = isFinal,
-                    defaultHomeLauncherPackage = defaultLauncher,
-                    metadataProvider = { pkg -> runCache.resolve(pkg) }
+                    isFinal = isFinal
                 )
             }
+
+            val snapshots = UsageEventAggregator.aggregateWindows(
+                events = rawEvents,
+                windows = windows,
+                defaultHomeLauncherPackage = defaultLauncher,
+                metadataProvider = { pkg -> runCache.resolve(pkg) }
+            )
 
             UsageReadResult.Success(snapshots)
         } catch (_: SecurityException) {
             UsageReadResult.PermissionMissing
         } catch (e: Exception) {
             UsageReadResult.Error(e.message ?: "Failed to read usage events.")
+        }
+    }
+
+    override fun readRecentSnapshots(
+        maxDays: Int,
+        zoneId: ZoneId,
+        nowMs: Long
+    ): UsageReadResult {
+        val dates = buildRecentDates(
+            maxDays = maxDays,
+            zoneId = zoneId,
+            nowMs = nowMs
+        )
+        return when (val result = readSnapshotsForDates(dates, zoneId, nowMs)) {
+            is UsageReadResult.Success -> UsageReadResult.Success(
+                result.snapshots.dropWhile { it.isFinal && !it.hadObservedData }
+            )
+            else -> result
         }
     }
 
@@ -280,7 +315,10 @@ class UsageStatsReader(
                         packageName = event.packageName.orEmpty(),
                         timestampMs = event.timeStamp,
                         type = mappedType,
-                        className = event.className
+                        className = event.className,
+                        // UsageEvents.Event.getInstanceId() is @SystemApi (not in the public Android SDK),
+                        // so UsageStatsReader passes 0 and UsageEventAggregator falls back to (packageName, className).
+                        instanceId = 0
                     )
                 )
             }
@@ -305,7 +343,19 @@ class UsageStatsReader(
 
     companion object {
         const val MAX_RETENTION_DAYS = 7L
-        private val LOOKBACK_WINDOW_MS = TimeUnit.HOURS.toMillis(24)
+        const val DEFAULT_RECENT_DAYS = 7
+        internal val LOOKBACK_WINDOW_MS = TimeUnit.HOURS.toMillis(2)
         private val DEBUG_EXPORT_WINDOW_MS = TimeUnit.HOURS.toMillis(48)
+
+        internal fun buildRecentDates(
+            maxDays: Int = DEFAULT_RECENT_DAYS,
+            zoneId: ZoneId = ZoneId.systemDefault(),
+            nowMs: Long = System.currentTimeMillis()
+        ): List<LocalDate> {
+            if (maxDays <= 0) return emptyList()
+            val dayCount = maxDays.coerceAtMost(MAX_RETENTION_DAYS.toInt())
+            val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
+            return (dayCount - 1 downTo 0).map { offset -> today.minusDays(offset.toLong()) }
+        }
     }
 }
