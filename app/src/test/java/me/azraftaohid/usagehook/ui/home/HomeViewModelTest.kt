@@ -1,0 +1,368 @@
+package me.azraftaohid.usagehook.ui.home
+
+import androidx.work.WorkInfo
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.Json
+import me.azraftaohid.usagehook.data.AppSettings
+import me.azraftaohid.usagehook.data.CustomHeader
+import me.azraftaohid.usagehook.data.DeliveryLogEntry
+import me.azraftaohid.usagehook.data.DeliveryOutcome
+import me.azraftaohid.usagehook.data.SettingsRepository
+import me.azraftaohid.usagehook.data.SettingsStore
+import me.azraftaohid.usagehook.data.SyncInterval
+import me.azraftaohid.usagehook.data.SyncTrigger
+import me.azraftaohid.usagehook.data.WebhookEndpoint
+import me.azraftaohid.usagehook.sync.SyncCoordinator
+import me.azraftaohid.usagehook.sync.SyncScheduleController
+import me.azraftaohid.usagehook.sync.WebhookDeliveryResult
+import me.azraftaohid.usagehook.sync.WebhookSender
+import me.azraftaohid.usagehook.usage.AppUsageSummary
+import me.azraftaohid.usagehook.usage.DailyUsageSnapshot
+import me.azraftaohid.usagehook.usage.RawEventsExportResult
+import me.azraftaohid.usagehook.usage.RetentionProbeResult
+import me.azraftaohid.usagehook.usage.UsageDataSource
+import me.azraftaohid.usagehook.usage.UsageReadResult
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.UUID
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class HomeViewModelTest {
+
+    private val testDispatcher = StandardTestDispatcher()
+
+    private class FakeSettingsStore(initial: AppSettings) : SettingsStore {
+        private val state = MutableStateFlow(initial)
+        override val settingsFlow: Flow<AppSettings> = state.asStateFlow()
+
+        override suspend fun ensureInitialized() = Unit
+        override suspend fun getCurrentSettings(): AppSettings = state.value
+
+        override suspend fun upsertWebhook(
+            id: String?,
+            name: String,
+            url: String,
+            headers: List<CustomHeader>,
+            enabled: Boolean
+        ): String = id ?: UUID.randomUUID().toString()
+
+        override suspend fun setWebhookEnabled(webhookId: String, enabled: Boolean) = Unit
+        override suspend fun deleteWebhook(webhookId: String) = Unit
+        override suspend fun resetAllWatermarks() = Unit
+
+        override suspend fun recordWebhookDelivery(
+            webhookId: String?,
+            entry: DeliveryLogEntry,
+            newLastFinalizedDate: String?,
+            syncedAtMs: Long?
+        ) {
+            val updatedLogs = (listOf(entry) + state.value.deliveryLogs)
+                .take(SettingsRepository.MAX_LOG_ENTRIES)
+            val updatedWebhooks = state.value.webhooks.map { webhook ->
+                if (webhook.id == webhookId) {
+                    webhook.copy(
+                        lastFinalizedDate = newLastFinalizedDate ?: webhook.lastFinalizedDate,
+                        lastSyncedAtMs = syncedAtMs ?: webhook.lastSyncedAtMs
+                    )
+                } else {
+                    webhook
+                }
+            }
+            state.value = state.value.copy(
+                webhooks = updatedWebhooks,
+                deliveryLogs = updatedLogs
+            )
+        }
+
+        override suspend fun clearDeliveryLogs() {
+            state.value = state.value.copy(deliveryLogs = emptyList())
+        }
+
+        override suspend fun resetCorruptedCredentials() = Unit
+        override suspend fun setDeviceLabel(label: String) = Unit
+        override suspend fun setAutoSyncEnabled(enabled: Boolean) = Unit
+        override suspend fun setSyncInterval(interval: SyncInterval) = Unit
+        override suspend fun setWifiOnly(enabled: Boolean) = Unit
+    }
+
+    private class FakeSyncScheduleController : SyncScheduleController {
+        private val workInfoFlow = MutableStateFlow<WorkInfo?>(null)
+        override fun syncSchedule(enabled: Boolean, interval: SyncInterval, wifiOnly: Boolean) = Unit
+        override fun observeWorkInfo(): Flow<WorkInfo?> = workInfoFlow.asStateFlow()
+    }
+
+    private class FakeUsageDataSource : UsageDataSource {
+        var recentReadsCount: Int = 0
+        var nextRecentResult: UsageReadResult? = null
+        var todayTotalMs: Long = 3_600_000L
+
+        override fun probeEarliestRetainedDate(
+            nowMs: Long,
+            zoneId: ZoneId
+        ): RetentionProbeResult = RetentionProbeResult.Success(LocalDate.of(2026, 11, 27))
+
+        override fun readSnapshotsForDates(
+            dates: List<LocalDate>,
+            zoneId: ZoneId,
+            nowMs: Long
+        ): UsageReadResult {
+            val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
+            val snapshots = dates.mapIndexed { idx, date ->
+                val isToday = !date.isBefore(today)
+                val startMs = date.atStartOfDay(zoneId).toInstant().toEpochMilli()
+                val endMs = date.plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
+                val fgMs = if (isToday) todayTotalMs else (idx + 1) * 900_000L
+                DailyUsageSnapshot(
+                    date = date.toString(),
+                    timezone = zoneId.id,
+                    windowStartMs = startMs,
+                    windowEndMs = minOf(endMs, nowMs),
+                    isFinal = !isToday,
+                    totalScreenOnMs = fgMs + 300_000L,
+                    totalAppForegroundMs = fgMs,
+                    screenOnCount = 12,
+                    unlockCount = 8,
+                    hadObservedData = true,
+                    apps = listOf(
+                        AppUsageSummary(
+                            packageName = "com.example.browser",
+                            appName = "Browser",
+                            foregroundMs = fgMs,
+                            launchCount = 4,
+                            lastUsedMs = startMs + 60_000L,
+                            isLaunchable = true
+                        )
+                    )
+                )
+            }
+            return UsageReadResult.Success(snapshots)
+        }
+
+        override fun readRecentSnapshots(
+            maxDays: Int,
+            zoneId: ZoneId,
+            nowMs: Long
+        ): UsageReadResult {
+            recentReadsCount++
+            nextRecentResult?.let { return it }
+            return super.readRecentSnapshots(maxDays, zoneId, nowMs)
+        }
+
+        override fun readTodayTotalMs(zoneId: ZoneId, nowMs: Long): Long = todayTotalMs
+
+        override fun readRawEventsForDebugExport(nowMs: Long): RawEventsExportResult =
+            RawEventsExportResult.Success("{}", 0)
+    }
+
+    private class FakeWebhookSender : WebhookSender {
+        var blockGate: CompletableDeferred<Unit>? = null
+        val postedUrls = mutableListOf<String>()
+
+        override suspend fun postJson(
+            url: String,
+            deliveryId: String,
+            customHeaders: List<CustomHeader>,
+            jsonBody: String,
+            allConfiguredUrls: Collection<String>
+        ): WebhookDeliveryResult {
+            blockGate?.await()
+            postedUrls.add(url)
+            return WebhookDeliveryResult.Success(httpCode = 200, durationMs = 30L)
+        }
+    }
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        explicitNulls = false
+    }
+
+    @Before
+    fun setup() {
+        Dispatchers.setMain(testDispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `refresh loads recent snapshots when permission granted and clears when missing`() =
+        runTest(testDispatcher) {
+            val store = FakeSettingsStore(
+                AppSettings(
+                    deviceId = "dev-1",
+                    deviceLabel = "Pixel",
+                    autoSyncEnabled = true,
+                    syncInterval = SyncInterval.THREE_HOURS,
+                    wifiOnly = true,
+                    webhooks = listOf(
+                        WebhookEndpoint(
+                            id = "w1",
+                            name = "Primary",
+                            url = "https://example.com/hook",
+                            enabled = true
+                        ),
+                        WebhookEndpoint(
+                            id = "w2",
+                            name = "Paused",
+                            url = "https://example.com/hook2",
+                            enabled = false
+                        )
+                    )
+                )
+            )
+            val usageSource = FakeUsageDataSource()
+            val coordinator = SyncCoordinator(
+                settingsRepository = store,
+                usageStatsReader = usageSource,
+                webhookClient = FakeWebhookSender(),
+                json = json
+            )
+            val appScope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+            var permissionGranted = false
+
+            val vm = HomeViewModel(
+                settingsRepository = store,
+                syncCoordinator = coordinator,
+                syncScheduler = FakeSyncScheduleController(),
+                usageStatsReader = usageSource,
+                applicationScope = appScope,
+                permissionChecker = { permissionGranted },
+                ioDispatcher = testDispatcher
+            )
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                vm.uiState.collect {}
+            }
+            advanceUntilIdle()
+
+            assertFalse(vm.uiState.value.hasUsagePermission)
+            assertFalse(vm.uiState.value.canSyncAll)
+            assertTrue(vm.uiState.value.recentSnapshots.isEmpty())
+            assertNull(vm.uiState.value.todaySnapshot)
+            assertEquals(0, usageSource.recentReadsCount)
+
+            permissionGranted = true
+            vm.refresh()
+            advanceUntilIdle()
+
+            val state = vm.uiState.value
+            assertTrue(state.hasUsagePermission)
+            assertTrue(state.canSyncAll)
+            assertEquals(1, state.enabledWebhooksCount)
+            assertEquals(2, state.totalWebhooksCount)
+            assertEquals(7, state.recentSnapshots.size)
+            assertNotNull(state.todaySnapshot)
+            assertEquals(3_600_000L, state.todaySnapshot?.totalAppForegroundMs)
+            assertEquals(1, usageSource.recentReadsCount)
+
+            // UserLocked state surfaces cleanly
+            usageSource.nextRecentResult = UsageReadResult.UserLocked
+            vm.refresh()
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.isUserLocked)
+        }
+
+    @Test
+    fun `syncAllNow executes manual sync in applicationScope and refreshes usage afterwards`() =
+        runTest(testDispatcher) {
+            val store = FakeSettingsStore(
+                AppSettings(
+                    deviceId = "dev-1",
+                    deviceLabel = "Pixel",
+                    webhooks = listOf(
+                        WebhookEndpoint(
+                            id = "w1",
+                            name = "Primary",
+                            url = "https://one.example.com/hook",
+                            enabled = true
+                        ),
+                        WebhookEndpoint(
+                            id = "w2",
+                            name = "Secondary",
+                            url = "https://two.example.com/hook",
+                            enabled = true
+                        )
+                    )
+                )
+            )
+            val usageSource = FakeUsageDataSource()
+            val sender = FakeWebhookSender()
+            val fixedNowMs = LocalDate.of(2026, 11, 30)
+                .atTime(18, 0)
+                .atZone(ZoneId.of("UTC"))
+                .toInstant()
+                .toEpochMilli()
+            val coordinator = SyncCoordinator(
+                settingsRepository = store,
+                usageStatsReader = usageSource,
+                webhookClient = sender,
+                json = json,
+                clockMs = { fixedNowMs }
+            )
+            val appScope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+
+            val vm = HomeViewModel(
+                settingsRepository = store,
+                syncCoordinator = coordinator,
+                syncScheduler = FakeSyncScheduleController(),
+                usageStatsReader = usageSource,
+                applicationScope = appScope,
+                permissionChecker = { true },
+                ioDispatcher = testDispatcher
+            )
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                vm.uiState.collect {}
+            }
+            advanceUntilIdle()
+            assertEquals(1, usageSource.recentReadsCount)
+
+            sender.blockGate = CompletableDeferred()
+            usageSource.todayTotalMs = 5_400_000L
+            vm.syncAllNow()
+            advanceUntilIdle()
+
+            assertTrue(vm.uiState.value.isAnySyncActive)
+            assertFalse(vm.uiState.value.canSyncAll)
+
+            sender.blockGate?.complete(Unit)
+            sender.blockGate = null
+            advanceUntilIdle()
+
+            val state = vm.uiState.value
+            assertFalse(state.isAnySyncActive)
+            assertEquals(2, sender.postedUrls.size)
+            assertEquals("Synced 2/2 webhooks.", state.snackbarMessage)
+            assertEquals(2, state.recentDeliveries.size)
+            assertEquals(DeliveryOutcome.SUCCESS, state.recentDeliveries.first().outcome)
+            assertEquals(2, usageSource.recentReadsCount)
+            assertEquals(5_400_000L, state.todaySnapshot?.totalAppForegroundMs)
+
+            vm.consumeSnackbar()
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.snackbarMessage)
+        }
+}

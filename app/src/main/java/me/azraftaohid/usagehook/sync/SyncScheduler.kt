@@ -13,11 +13,21 @@ import kotlinx.coroutines.flow.map
 import me.azraftaohid.usagehook.data.SyncInterval
 import java.util.concurrent.TimeUnit
 
-class SyncScheduler(context: Context) {
+interface SyncScheduleController {
+    fun syncSchedule(
+        enabled: Boolean,
+        interval: SyncInterval,
+        wifiOnly: Boolean
+    )
+
+    fun observeWorkInfo(): Flow<WorkInfo?>
+}
+
+class SyncScheduler(context: Context) : SyncScheduleController {
 
     private val workManager: WorkManager = WorkManager.getInstance(context.applicationContext)
 
-    fun syncSchedule(
+    override fun syncSchedule(
         enabled: Boolean,
         interval: SyncInterval,
         wifiOnly: Boolean
@@ -52,7 +62,7 @@ class SyncScheduler(context: Context) {
         )
     }
 
-    fun observeWorkInfo(): Flow<WorkInfo?> {
+    override fun observeWorkInfo(): Flow<WorkInfo?> {
         return workManager.getWorkInfosForUniqueWorkFlow(UNIQUE_WORK_NAME)
             .map { infos -> infos.firstOrNull() }
     }

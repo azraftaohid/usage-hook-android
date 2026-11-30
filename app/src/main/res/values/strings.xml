@@ -1,87 +1,201 @@
 <resources>
     <string name="app_name">Usage Hook</string>
 
-    <!-- Permission Banner -->
-    <string name="permission_banner_title">Usage Access Required</string>
-    <string name="permission_banner_body">Allow Usage Hook to read app screen-time events via Android UsageStatsManager so it can send summaries to your webhook.</string>
-    <string name="permission_banner_sideload_hint">Sideloaded on Android 13+? Open App Info → ⋮ → Allow restricted settings first.</string>
-    <string name="permission_banner_action">Grant Usage Access</string>
+    <!-- Navigation Tabs -->
+    <string name="tab_home">Home</string>
+    <string name="tab_webhooks">Webhooks</string>
+    <string name="tab_logs">Logs</string>
+    <string name="tab_settings">Settings</string>
+
+    <!-- Common Actions & Content Descriptions -->
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_test">Test</string>
+    <string name="action_sync_now">Sync Now</string>
+    <string name="action_backfill">Backfill</string>
+    <string name="action_reset">Reset</string>
+    <string name="action_clear">Clear</string>
+    <string name="cd_warning_icon">Warning</string>
+    <string name="cd_status_icon">Status</string>
+    <string name="cd_open_settings">Open settings</string>
+    <string name="cd_delete_header">Delete header %1$s</string>
+    <string name="cd_edit_webhook">Edit webhook %1$s</string>
+    <string name="cd_delete_webhook">Delete webhook %1$s</string>
+    <string name="cd_close">Close</string>
 
     <!-- Credentials Recovery Banner -->
     <string name="recovery_banner_title">Saved Credentials Unavailable</string>
-    <string name="recovery_banner_body">Android Keystore could not decrypt your saved webhook URL and headers. Clear corrupted credentials and re-enter them to resume syncing.</string>
+    <string name="recovery_banner_body">Android Keystore could not decrypt your saved webhook URLs and headers. Clear corrupted credentials and re-enter them to resume syncing.</string>
     <string name="recovery_banner_action">Reset Credentials</string>
 
-    <!-- Status & Quick Actions Card -->
-    <string name="card_status_title">Sync Status</string>
-    <string name="status_permission_needed">Permission Needed</string>
-    <string name="status_syncing">Syncing…</string>
-    <string name="status_last_sync_failed_http">Last sync failed (HTTP %1$d)</string>
-    <string name="status_last_sync_failed_redirect">Last sync failed (Redirect %1$d)</string>
-    <string name="status_last_sync_failed">Last sync failed</string>
-    <string name="status_active_every">Active · Every %1$s</string>
-    <string name="status_paused">Paused</string>
-    <string name="status_summary_format">Last synced %1$s · Today: %2$s</string>
-    <string name="status_never_synced">Never</string>
-    <string name="status_next_scheduled">Next scheduled: ~%1$s</string>
-    <string name="status_next_not_scheduled">Automatic sync is paused</string>
-    <string name="action_sync_now">Sync Now</string>
-    <string name="action_test">Test</string>
-    <string name="action_view_logs">View Logs (%1$d)</string>
-    <string name="action_resend_history">Resend History</string>
-    <string name="action_export_raw_events">Export Raw Events</string>
-    <string name="resend_confirm_title">Resend 7-day history?</string>
-    <string name="resend_confirm_body">This sends up to 7 days of daily screen-time snapshots to your configured webhook in a single request.</string>
-    <string name="action_resend">Resend</string>
-    <string name="action_cancel">Cancel</string>
-
-    <!-- Webhook Configuration Card -->
-    <string name="card_webhook_title">Webhook Configuration</string>
+    <!-- Webhooks Tab & Editor Sheet -->
+    <plurals name="webhooks_count_pill">
+        <item quantity="one">%1$d configured</item>
+        <item quantity="other">%1$d configured</item>
+    </plurals>
+    <string name="webhooks_add_button">Add Webhook</string>
+    <string name="webhooks_empty_title">No webhooks configured</string>
+    <string name="webhooks_empty_body">Add one or more HTTP/HTTPS webhook endpoints to receive daily idempotent screen-time JSON snapshots.</string>
+    <string name="webhooks_permission_notice_title">Usage Access Missing</string>
+    <string name="webhooks_permission_notice_body">Grant Usage Access in Settings before running Sync Now or Backfill. Test pings still work anytime.</string>
+    <string name="webhook_badge_http">HTTP · Unencrypted</string>
+    <string name="webhook_badge_paused">Paused</string>
+    <string name="webhook_headers_zero">No headers</string>
+    <plurals name="webhook_headers_count">
+        <item quantity="one">%1$d header</item>
+        <item quantity="other">%1$d headers</item>
+    </plurals>
+    <string name="webhook_watermark_format">Finalized: %1$s</string>
+    <string name="webhook_watermark_none">None</string>
+    <string name="webhook_last_synced_format">Last synced %1$s</string>
+    <string name="webhook_never_synced">Never synced</string>
+    <string name="webhook_backfill_title">Backfill %1$s?</string>
+    <string name="webhook_backfill_body">Send all available retained daily screen-time snapshots (up to the last 7 days) plus today to %1$s.</string>
+    <string name="webhook_delete_title">Delete %1$s?</string>
+    <string name="webhook_delete_body">Remove %1$s and its encrypted URL, custom headers, and sync watermark. Delivery logs are kept.</string>
+    <string name="webhook_editor_add_title">Add Webhook</string>
+    <string name="webhook_editor_edit_title">Edit Webhook</string>
+    <string name="webhook_name_label">Display Name</string>
+    <string name="webhook_name_placeholder">e.g. Home Server</string>
     <string name="webhook_url_label">Webhook URL</string>
-    <string name="webhook_url_not_set">Not configured</string>
     <string name="webhook_url_placeholder">https://hooks.example.com/usage</string>
-    <string name="action_edit">Edit</string>
-    <string name="action_save">Save</string>
-    <string name="device_label_title">Device Label</string>
-    <string name="device_label_placeholder">e.g. Pixel 9 Pro</string>
-    <string name="custom_headers_label">Custom Headers</string>
-    <string name="custom_headers_count_zero">None configured</string>
-    <string name="custom_headers_count">%1$d of 5 configured</string>
-    <string name="action_manage">Manage</string>
-    <string name="allow_insecure_http_title">Allow insecure HTTP (LAN/dev)</string>
-    <string name="allow_insecure_http_warning">Warning: Unencrypted HTTP transmits your usage data and custom headers in plaintext. Use only on trusted local networks.</string>
-
-    <!-- Sync Schedule Card -->
-    <string name="card_schedule_title">Sync Schedule</string>
-    <string name="auto_sync_title">Automatic Sync</string>
-    <string name="auto_sync_subtitle">Run periodic background sync via WorkManager</string>
-    <string name="auto_sync_requires_url">Save a valid webhook URL to enable automatic sync</string>
-    <string name="interval_label">Interval</string>
-    <string name="wifi_only_title">Wi-Fi only</string>
-    <string name="wifi_only_subtitle">Only run scheduled syncs on unmetered networks</string>
-    <string name="battery_optimization_link">Having delayed syncs? Check Battery Optimization in App Info</string>
-
-    <!-- Custom Headers Bottom Sheet -->
-    <string name="headers_sheet_title">Custom HTTP Headers</string>
-    <string name="headers_sheet_subtitle">Sent with every webhook POST (max 5). Values are stored encrypted and masked in UI.</string>
-    <string name="headers_empty_state">No custom headers yet. Add authorization tokens or routing headers below.</string>
+    <string name="webhook_http_warning_title">Unencrypted HTTP endpoint</string>
+    <string name="webhook_http_warning_body">This URL uses http:// instead of https://. Screen-time snapshots and custom headers will be transmitted in plaintext. Only use HTTP on trusted local networks.</string>
+    <string name="webhook_url_changed_watermark_notice">Changing the URL resets this webhook\'s sync watermark so its next sync starts fresh from today.</string>
+    <string name="webhook_enabled_title">Enable Webhook</string>
+    <string name="webhook_enabled_subtitle">Include this endpoint in Sync All and scheduled background syncs</string>
+    <string name="webhook_headers_section_title">Custom HTTP Headers</string>
+    <string name="webhook_headers_section_subtitle">Optional headers sent with every POST (max 5). Stored encrypted and masked.</string>
+    <string name="webhook_headers_empty_hint">No custom headers added.</string>
     <string name="header_name_label">Header Name</string>
     <string name="header_name_placeholder">X-API-Key</string>
     <string name="header_value_label">Header Value</string>
     <string name="header_value_placeholder">Secret value</string>
     <string name="action_add_header">Add Header</string>
-    <string name="action_done">Done</string>
-    <string name="cd_delete_header">Delete header %1$s</string>
     <string name="headers_limit_reached">Maximum of 5 custom headers reached.</string>
 
-    <!-- Delivery Logs Bottom Sheet -->
-    <string name="logs_sheet_title">Delivery Logs</string>
-    <string name="logs_sheet_subtitle">Last 20 webhook delivery attempts (URLs &amp; secrets redacted)</string>
-    <string name="logs_empty_state">No deliveries recorded yet. Tap Test or Sync Now to inspect responses here.</string>
-    <string name="action_clear_logs">Clear Logs</string>
-    <string name="cd_status_icon">Delivery status</string>
-    <string name="cd_refresh_icon">Sync</string>
-    <string name="cd_warning_icon">Warning</string>
-    <string name="cd_open_settings">Open settings</string>
-    <string name="cd_edit_url">Edit webhook URL</string>
+    <!-- Settings Tab -->
+    <string name="settings_schedule_title">Background Sync Schedule</string>
+    <string name="auto_sync_title">Automatic Sync</string>
+    <string name="auto_sync_subtitle">Sync all enabled webhooks periodically in the background via WorkManager</string>
+    <string name="auto_sync_no_webhooks_hint">Automatic sync is enabled, but no webhooks are currently enabled. Tap to open Webhooks.</string>
+    <string name="status_next_scheduled">Next scheduled run: ~%1$s</string>
+    <string name="status_next_pending">Next scheduled run: Pending</string>
+    <string name="status_next_paused">Automatic sync is paused</string>
+    <string name="interval_label">Sync Interval</string>
+    <string name="wifi_only_title">Unmetered Network Only (Wi-Fi)</string>
+    <string name="wifi_only_subtitle_unmetered">Only run scheduled background syncs on unmetered / Wi-Fi networks</string>
+    <string name="wifi_only_subtitle_any">Run scheduled background syncs on any connected network</string>
+    <string name="settings_device_title">Device Identity</string>
+    <string name="device_label_title">Device Label</string>
+    <string name="device_label_placeholder">e.g. Pixel 9 Pro</string>
+    <string name="device_label_helper">Included in the device.label field of every webhook JSON payload.</string>
+    <string name="settings_permissions_title">Permissions &amp; System Access</string>
+    <string name="usage_access_title">Usage Access</string>
+    <string name="usage_access_granted">Granted</string>
+    <string name="usage_access_missing">Missing</string>
+    <string name="usage_access_sideload_hint">Sideloaded on Android 13+? Open App Info → ⋮ → Allow restricted settings, then return here to grant Usage Access.</string>
+    <string name="action_usage_access_settings">Usage Access</string>
+    <string name="action_app_info">App Info</string>
+    <string name="battery_optimization_hint">Having delayed background syncs? Check Battery Optimization inside App Info.</string>
+    <string name="settings_exclusions_title">Excluded System Apps</string>
+    <string name="settings_exclusions_body">System UI and launcher packages are automatically excluded from screen-time totals and webhook payloads:</string>
+    <string name="settings_exclusions_launcher_unresolved">Default home launcher (resolved dynamically)</string>
+    <string name="settings_exclusions_fixed_note">Exclusions are fixed in v1 to keep usage attribution accurate.</string>
+    <string name="settings_maintenance_title">Data Maintenance</string>
+    <string name="maintenance_reset_watermarks_title">Reset All Watermarks</string>
+    <string name="maintenance_reset_watermarks_subtitle">Clear per-webhook finalized dates so future syncs start fresh from today</string>
+    <string name="maintenance_reset_watermarks_dialog_title">Reset all sync watermarks?</string>
+    <string name="maintenance_reset_watermarks_dialog_body">All configured webhooks will have their finalized date cleared. Future automatic or manual syncs will send today only unless you trigger Backfill.</string>
+    <string name="maintenance_clear_logs_title">Clear Delivery Logs</string>
+    <plurals name="maintenance_clear_logs_subtitle_count">
+        <item quantity="one">%1$d log entry stored</item>
+        <item quantity="other">%1$d log entries stored</item>
+    </plurals>
+    <string name="maintenance_clear_logs_subtitle_empty">No delivery logs stored</string>
+    <string name="maintenance_clear_logs_dialog_title">Clear all delivery logs?</string>
+    <string name="maintenance_clear_logs_dialog_body">This permanently removes all recorded delivery history entries from this device.</string>
+    <string name="maintenance_reset_credentials_title">Reset Encrypted Credentials</string>
+    <string name="maintenance_reset_credentials_subtitle">Clear unreadable Keystore ciphertext and remove broken webhooks</string>
+    <string name="maintenance_reset_credentials_dialog_title">Reset encrypted credentials?</string>
+    <string name="maintenance_reset_credentials_dialog_body">All unreadable webhook URLs and headers will be removed and a new Keystore encryption key will be generated.</string>
+    <string name="settings_about_title">About</string>
+    <string name="settings_about_body">Minimal, client-only, open-source Android app for pushing daily UsageStatsManager screen-time snapshots to your own webhooks. Built without trackers, Google Play Services, or proprietary dependency metadata for F-Droid reproducible builds.</string>
+
+    <!-- Home Tab -->
+    <string name="home_permission_banner_title">Usage Access Required</string>
+    <string name="home_permission_banner_body">Grant Usage Access so Usage Hook can read on-device screen time and build daily webhook snapshots.</string>
+    <string name="home_permission_sideload_hint">If the toggle is greyed out, open App Info → ⋮ menu → Allow restricted settings.</string>
+    <string name="home_permission_grant_button">Grant Usage Access</string>
+    <string name="home_permission_app_info_button">Open App Info</string>
+    <string name="home_sync_card_title">Sync Overview</string>
+    <string name="action_sync_all_now">Sync All Now</string>
+    <string name="action_syncing">Syncing…</string>
+    <string name="home_sync_hint_permission">Grant Usage Access above to sync screen-time snapshots.</string>
+    <string name="home_sync_hint_no_webhooks">Add at least one webhook to start syncing.</string>
+    <string name="home_sync_hint_no_enabled_webhooks">Enable at least one webhook in Webhooks to sync.</string>
+    <string name="home_sync_hint_corrupted">Saved credentials cannot be decrypted. Open Webhooks or Settings to reset.</string>
+    <string name="home_quick_webhooks_count">Webhooks (%1$d/%2$d)</string>
+    <string name="home_quick_logs">Logs</string>
+    <string name="home_quick_logs_count">Logs (%1$d)</string>
+    <string name="home_quick_schedule">Schedule</string>
+    <string name="home_schedule_enabled_badge">Auto · Every %1$s</string>
+    <string name="home_schedule_paused_badge">Auto-sync Paused</string>
+    <string name="home_network_wifi_only">Wi-Fi only</string>
+    <string name="home_network_any">Any network</string>
+    <string name="home_last_sync_format">Last sync: %1$s</string>
+    <string name="home_last_sync_never">Last sync: Never</string>
+    <string name="home_recent_syncs_title">Recent Sync History</string>
+    <string name="home_view_all_logs">View All Logs</string>
+    <string name="home_recent_syncs_empty">No webhook deliveries yet. Run Sync All Now or send a Test ping from Webhooks.</string>
+    <string name="home_chart_title">Daily Screen Time</string>
+    <plurals name="home_chart_days_subtitle">
+        <item quantity="one">Last %1$d day</item>
+        <item quantity="other">Last %1$d days</item>
+    </plurals>
+    <string name="home_chart_peak_format">Peak %1$s</string>
+    <string name="home_chart_empty_permission">Grant Usage Access to view your recent daily screen-time chart.</string>
+    <string name="home_chart_empty_locked">Unlock your device to load recent screen-time history.</string>
+    <string name="home_chart_empty_no_data">No recent usage events retained yet.</string>
+    <string name="home_today_title">Today\'s Screen Time</string>
+    <string name="home_today_total_label">Foreground total</string>
+    <plurals name="home_stat_screen_ons">
+        <item quantity="one">%1$d screen-on</item>
+        <item quantity="other">%1$d screen-ons</item>
+    </plurals>
+    <plurals name="home_stat_unlocks">
+        <item quantity="one">%1$d unlock</item>
+        <item quantity="other">%1$d unlocks</item>
+    </plurals>
+    <string name="home_today_empty_permission">Grant Usage Access to inspect today\'s top apps.</string>
+    <string name="home_today_empty_locked">Device is locked; screen-time data is temporarily unavailable.</string>
+    <string name="home_today_empty_no_apps">No app usage over 1 second recorded today yet.</string>
+    <string name="home_today_loading">Reading usage events…</string>
+    <string name="home_today_show_all">Show all (%1$d)</string>
+    <string name="home_today_show_less">Show less</string>
+    <string name="home_today_percent_format">%1$d%%</string>
+
+    <!-- Logs Tab -->
+    <string name="logs_clear_button">Clear</string>
+    <string name="logs_filter_all">All</string>
+    <string name="logs_filter_all_webhooks">All Webhooks</string>
+    <string name="logs_outcome_success">Success</string>
+    <string name="logs_outcome_retryable">Retryable</string>
+    <string name="logs_outcome_permanent">Permanent</string>
+    <string name="logs_outcome_user_locked">User Locked</string>
+    <string name="logs_empty_title">No delivery logs yet</string>
+    <string name="logs_empty_body">Automatic syncs, manual syncs, backfills, and test pings across all webhooks are recorded here (up to the latest 100 entries).</string>
+    <string name="logs_empty_open_webhooks">Open Webhooks</string>
+    <string name="logs_filtered_empty_title">No matching logs</string>
+    <string name="logs_filtered_empty_body">No delivery entries match the selected outcome and webhook filters.</string>
+    <string name="logs_clear_filters">Clear Filters</string>
+    <string name="logs_http_status">HTTP %1$d</string>
+    <string name="logs_duration_ms">%1$d ms</string>
+    <plurals name="logs_days_sent">
+        <item quantity="one">%1$d day</item>
+        <item quantity="other">%1$d days</item>
+    </plurals>
+    <string name="logs_all_webhooks_fallback">All Webhooks</string>
+    <string name="cd_clear_logs">Clear delivery logs</string>
 </resources>

@@ -53,7 +53,7 @@ class AppMetadataResolver(context: Context) {
         return resolveInfos.mapNotNullTo(HashSet()) { it.activityInfo?.packageName }
     }
 
-    private fun resolveDefaultHomeLauncherPackage(): String? {
+    fun resolveDefaultHomeLauncherPackage(): String? {
         val homeIntent = Intent(Intent.ACTION_MAIN).apply {
             addCategory(Intent.CATEGORY_HOME)
         }
