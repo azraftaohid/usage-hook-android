@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/azraftaohid/usage-hook/docs/webhook-payload.schema.json",
+  "$id": "https://raw.githubusercontent.com/azraftaohid/usage-hook-android/main/docs/webhook-payload.schema.json",
   "title": "Usage Hook Webhook Payload (v1)",
   "description": "JSON request body POSTed by the Usage Hook Android client to configured webhook endpoints.",
   "type": "object",

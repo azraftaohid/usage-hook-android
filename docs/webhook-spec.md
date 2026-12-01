@@ -120,7 +120,7 @@ Delivers a chronological batch of daily screen-time snapshots for a single devic
 | `sentAt` | `string` | ISO-8601 offset datetime | Wall-clock time when this batch request was created, rendered in `timezone`. |
 | `device` | `object` | Required (`DevicePayload`) | Device identity and environment metadata. |
 | `timezone` | `string` | IANA TZ ID | Device system time zone at sync time (e.g., `"Asia/Dhaka"`, `"America/Los_Angeles"`, `"UTC"`). |
-| `days` | `array<DayUsagePayload>` | `0..7` items (normally `1..7`) | Daily usage snapshots ordered chronologically ascending by `date`. Maximum `7` days per HTTP request. |
+| `days` | `array<DayUsagePayload>` | `0..7` items (`1..7` in practice) | Daily usage snapshots ordered chronologically ascending by `date`. Maximum `7` days per HTTP request. The client always includes the current day (partial, `isFinal: false`), so a delivered sync normally carries at least one day. |
 
 #### `days[]` (`DayUsagePayload`)
 | Field | Type | Constraints | Description |
@@ -203,7 +203,7 @@ Sent when the user taps **Test** for a specific webhook. Does not require Usage 
 
 ### 4.3 Watermark & Zero-Overwrite Protection
 - Each configured webhook maintains its own independent `lastFinalizedDate` watermark.
-- **First sync for a new webhook (`lastFinalizedDate == null`):** Sends `today` (`isFinal: false`) only. On `2xx`, `lastFinalizedDate` is set to `yesterday` (`today - 1 day`) so subsequent days catch up automatically without unexpectedly pushing historical data unless the user requests `BACKFILL`.
+- **First sync for a new webhook (`lastFinalizedDate == null`):** Sends `today` (`isFinal: false`) only (`BACKFILL` is the exception: it ignores the watermark and replays all retained history). On `2xx`, `lastFinalizedDate` is set to `yesterday` (`today - 1 day`) so subsequent days catch up automatically without unexpectedly pushing historical data unless the user requests `BACKFILL`.
 - **Past days without data are omitted:** A completed past day (`isFinal: true`) with no observed data (pruned by OS or device powered off all day) is **omitted** from `days[]`. Date gaps between delivered snapshots are expected and normal.
 - **Repeated partial snapshots for `today`:** Throughout the day, `today` is sent repeatedly with `isFinal: false` and an advancing `windowEnd` until midnight passes and a subsequent sync finalizes it with `isFinal: true`.
 - **Watermark resets:** Editing a webhook's URL resets that webhook's `lastFinalizedDate` to `null`. Users can also reset all watermarks from Settings.
@@ -221,12 +221,14 @@ Sent when the user taps **Test** for a specific webhook. Does not require Usage 
 | Other `4xx` (`400`, `401`, `403`, `404`, `405`, `413`, `415`, `422`, etc.) | **Permanent Failure** | No | No |
 | DNS / connect / timeout / TLS / network I/O error | **Retryable Failure** | No | Yes (WorkManager exponential backoff) |
 
+> **Deferred runs (no HTTP request is sent):** If the device is still locked at read time (`UsageStatsManager.queryEvents()` / `queryUsageStats()` return `null`, typically before first unlock after boot), the client sends **no request at all**, leaves every watermark untouched, and records a `UserLocked` log entry. If Usage Access has been revoked, no request is sent either: manual runs record a `PermanentFailure` entry, while `AUTO` runs skip quietly. `UserLocked` sets `shouldRetry`, so an `AUTO` run returns `Result.retry()` and WorkManager retries with the backoff above; a missing permission does not retry.
+
 ### 5.2 Retry Schedule & Response Bodies
 - **WorkManager retry policy (`AUTO` only):** Exponential backoff starting at `15 minutes`, up to `3` retries per scheduled run (`runAttemptCount < 3`, i.e., up to 4 total attempts). Retried requests generate a **new** `syncId` / `X-UsageHook-Delivery-Id`.
 - **`MANUAL`, `BACKFILL`, and `TEST`:** Never automatically retried by the client; failures are surfaced in the UI and Logs tab.
 - **OkHttp transport-level retry note:** For `408 Request Timeout` (without `Retry-After`) or `503 Service Unavailable` (with `Retry-After: 0`), OkHttp's internal interceptor may perform an immediate retry reusing the **same** `X-UsageHook-Delivery-Id`.
 - **Success response body:** Ignored by the client. Returning `200 OK` (e.g., `{"ok":true}`), `202 Accepted`, or `204 No Content` are all equally valid.
-- **Error response body:** On any non-`2xx` response, the client reads up to `2048` bytes, collapses whitespace, scrubs all configured webhook URLs/hosts/paths/queries/userinfo, truncates to `256` characters, and records the snippet in the in-app Logs tab. Returning a concise, non-sensitive error message on `4xx`/`5xx` aids user troubleshooting.
+- **Error response body:** The client reads up to `2048` bytes of any non-`2xx` response, but only `4xx`/`5xx` bodies are surfaced: the client collapses whitespace, scrubs all configured webhook URLs/hosts/paths/queries/userinfo, truncates to `256` characters, and records the snippet in the in-app Logs tab. For `3xx` responses the body is discarded and a fixed `Unexpected redirect (HTTP <code>) — update webhook URL to the final endpoint` message is logged instead. Returning a concise, non-sensitive error message on `4xx`/`5xx` aids user troubleshooting.
 
 ---
 
@@ -395,7 +397,7 @@ Usage Hook is designed around **idempotent day-level snapshots**, not append-onl
 
 ### 7.2 Handling `usage_hook.test` & Empty Batches
 - For `event == "usage_hook.test"`: authenticate the request, optionally record the device/connectivity check, and return `200 OK` or `204 No Content`. Do not insert usage rows.
-- For `event == "usage_hook.sync"` with `days: []`: treat as a valid no-op and return `2xx`.
+- For `event == "usage_hook.sync"` with `days: []` (permitted by the schema and handled defensively by the client): treat as a valid no-op and return `2xx`.
 
 ### 7.3 Devices, Timezones & DST
 - **Device identity:** Always key devices by `device.id` (UUID). Update `device.label`, `device.androidSdk`, and `device.appVersion` as mutable metadata on each sync.
