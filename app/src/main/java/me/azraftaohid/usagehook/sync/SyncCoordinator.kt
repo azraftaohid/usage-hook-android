@@ -28,7 +28,11 @@ import java.util.UUID
 
 data class ActiveSyncState(
     val trigger: SyncTrigger,
-    val webhookId: String? = null
+    val webhookId: String? = null,
+    val currentBatch: Int? = null,
+    val totalBatches: Int? = null,
+    val daysDelivered: Int? = null,
+    val totalDays: Int? = null
 )
 
 data class WebhookSyncResult(
@@ -36,7 +40,12 @@ data class WebhookSyncResult(
     val webhookName: String,
     val outcome: DeliveryOutcome,
     val entry: DeliveryLogEntry,
-    val shouldRetry: Boolean
+    val shouldRetry: Boolean,
+    val daysDelivered: Int = if (outcome == DeliveryOutcome.SUCCESS) entry.daysSent else 0,
+    val totalDays: Int = entry.daysSent,
+    val batchesCompleted: Int = if (outcome == DeliveryOutcome.SUCCESS) 1 else 0,
+    val totalBatches: Int = 1,
+    val summary: String = entry.message
 )
 
 data class MultiSyncOutcome(
@@ -54,6 +63,15 @@ data class MultiSyncOutcome(
 
     val hasAnyFailure: Boolean
         get() = failedCount > 0
+
+    val totalDaysDelivered: Int
+        get() = results.sumOf { it.daysDelivered }
+
+    val totalBatchesCompleted: Int
+        get() = results.sumOf { it.batchesCompleted }
+
+    val totalBatches: Int
+        get() = results.sumOf { it.totalBatches }
 }
 
 class SyncCoordinator(
@@ -96,7 +114,8 @@ class SyncCoordinator(
     suspend fun runSyncWebhook(
         webhookId: String,
         trigger: SyncTrigger,
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        prefetchedProbe: RetentionProbeResult.Success? = null
     ): MultiSyncOutcome = syncMutex.withLock {
         require(trigger == SyncTrigger.MANUAL || trigger == SyncTrigger.BACKFILL) {
             "runSyncWebhook only supports MANUAL or BACKFILL triggers."
@@ -117,7 +136,8 @@ class SyncCoordinator(
                 targets = listOfNotNull(target),
                 trigger = trigger,
                 singleTargetWebhook = target,
-                zoneId = zoneId
+                zoneId = zoneId,
+                prefetchedProbe = if (trigger == SyncTrigger.BACKFILL) prefetchedProbe else null
             )
         } finally {
             _activeSyncState.value = null
@@ -141,7 +161,8 @@ class SyncCoordinator(
         targets: List<WebhookEndpoint>,
         trigger: SyncTrigger,
         singleTargetWebhook: WebhookEndpoint?,
-        zoneId: ZoneId
+        zoneId: ZoneId,
+        prefetchedProbe: RetentionProbeResult.Success? = null
     ): MultiSyncOutcome {
         val nowMs = clockMs()
 
@@ -228,49 +249,55 @@ class SyncCoordinator(
         val needsRetentionProbe = trigger == SyncTrigger.BACKFILL ||
             watermarksById.values.any { wm -> wm != null && wm.isBefore(today.minusDays(1L)) }
 
-        val earliestRetainedDate: LocalDate? = if (needsRetentionProbe) {
-            when (val probe = usageStatsReader.probeEarliestRetainedDate(nowMs = nowMs, zoneId = zoneId)) {
-                is RetentionProbeResult.Success -> probe.earliestRetainedDate
-                RetentionProbeResult.UserLocked -> {
-                    return handleUserLocked(
-                        trigger = trigger,
-                        singleTargetWebhook = singleTargetWebhook,
-                        targetDates = emptyList(),
-                        nowMs = nowMs
-                    )
-                }
-                RetentionProbeResult.PermissionMissing -> {
-                    return handlePermissionMissing(
-                        trigger = trigger,
-                        singleTargetWebhook = singleTargetWebhook,
-                        nowMs = nowMs
-                    )
-                }
-                is RetentionProbeResult.Error -> {
-                    val cleanMessage = WebhookClient.sanitizeErrorSnippet(probe.message, allConfiguredUrls)
-                    val entry = DeliveryLogEntry(
-                        id = idGenerator(),
-                        timestampMs = nowMs,
-                        webhookId = singleTargetWebhook?.id,
-                        webhookName = singleTargetWebhook?.name ?: ALL_WEBHOOKS_LABEL,
-                        trigger = trigger,
-                        outcome = DeliveryOutcome.RETRYABLE_FAILURE,
-                        message = cleanMessage
-                    )
-                    settingsRepository.recordWebhookDelivery(
-                        webhookId = singleTargetWebhook?.id,
-                        entry = entry
-                    )
-                    return MultiSyncOutcome(
-                        trigger = trigger,
-                        shouldRetry = true,
-                        skippedReason = cleanMessage
-                    )
+        val retentionProbe: RetentionProbeResult.Success? = if (needsRetentionProbe) {
+            if (prefetchedProbe != null && trigger == SyncTrigger.BACKFILL) {
+                prefetchedProbe
+            } else {
+                when (val probe = usageStatsReader.probeEarliestRetainedDate(nowMs = nowMs, zoneId = zoneId)) {
+                    is RetentionProbeResult.Success -> probe
+                    RetentionProbeResult.UserLocked -> {
+                        return handleUserLocked(
+                            trigger = trigger,
+                            singleTargetWebhook = singleTargetWebhook,
+                            targetDates = emptyList(),
+                            nowMs = nowMs
+                        )
+                    }
+                    RetentionProbeResult.PermissionMissing -> {
+                        return handlePermissionMissing(
+                            trigger = trigger,
+                            singleTargetWebhook = singleTargetWebhook,
+                            nowMs = nowMs
+                        )
+                    }
+                    is RetentionProbeResult.Error -> {
+                        val cleanMessage = WebhookClient.sanitizeErrorSnippet(probe.message, allConfiguredUrls)
+                        val entry = DeliveryLogEntry(
+                            id = idGenerator(),
+                            timestampMs = nowMs,
+                            webhookId = singleTargetWebhook?.id,
+                            webhookName = singleTargetWebhook?.name ?: ALL_WEBHOOKS_LABEL,
+                            trigger = trigger,
+                            outcome = DeliveryOutcome.RETRYABLE_FAILURE,
+                            message = cleanMessage
+                        )
+                        settingsRepository.recordWebhookDelivery(
+                            webhookId = singleTargetWebhook?.id,
+                            entry = entry
+                        )
+                        return MultiSyncOutcome(
+                            trigger = trigger,
+                            shouldRetry = true,
+                            skippedReason = cleanMessage
+                        )
+                    }
                 }
             }
         } else {
             null
         }
+        val earliestRetainedDate = retentionProbe?.earliestRetainedDate
+        val earliestEventDate = retentionProbe?.earliestEventDate
 
         val candidateDatesByWebhook = validTargets.associate { webhook ->
             webhook.id to computeCandidateDates(
@@ -286,7 +313,8 @@ class SyncCoordinator(
             val readResult = usageStatsReader.readSnapshotsForDates(
                 dates = unionDates,
                 zoneId = zoneId,
-                nowMs = nowMs
+                nowMs = nowMs,
+                earliestEventDate = earliestEventDate
             )
         ) {
             is UsageReadResult.Success -> readResult.snapshots
@@ -370,115 +398,179 @@ class SyncCoordinator(
 
             val webhookDates = candidateDatesByWebhook[webhook.id].orEmpty()
             val snapshotsToSend = webhookDates.mapNotNull { deliverableByDate[it.toString()] }
-            val targetDateStrings = snapshotsToSend.map { it.date }
+            val batches = snapshotsToSend
+                .chunked(MAX_DAYS_PER_PAYLOAD)
+                .ifEmpty { listOf(emptyList()) }
+            val totalBatches = batches.size
+            val totalDays = snapshotsToSend.size
 
-            val syncId = idGenerator()
-            val sentAtMs = clockMs()
-            val payload = SyncPayload(
-                syncId = syncId,
-                trigger = trigger.name,
-                sentAt = formatIsoOffset(sentAtMs, zoneId),
-                device = devicePayload,
-                timezone = zoneId.id,
-                days = snapshotsToSend.map { it.toWirePayload(zoneId) }
-            )
-            val jsonBody = json.encodeToString(payload)
+            if (totalBatches == 1) {
+                _activeSyncState.value = ActiveSyncState(
+                    trigger = trigger,
+                    webhookId = singleTargetWebhook?.id
+                )
+            }
 
-            val deliveryResult = webhookClient.postJson(
-                url = webhook.url,
-                deliveryId = syncId,
-                customHeaders = webhook.headers,
-                jsonBody = jsonBody,
-                allConfiguredUrls = allConfiguredUrls
-            )
+            var deliveredDays = 0
+            var completedBatches = 0
+            var totalDurationMs = 0L
+            var lastSuccessEntry: DeliveryLogEntry? = null
+            var failedResult: WebhookSyncResult? = null
+            val deliveredDateStrings = mutableListOf<String>()
 
-            when (deliveryResult) {
-                is WebhookDeliveryResult.Success -> {
-                    val newWatermark = today.minusDays(1L).toString()
-                    val entry = DeliveryLogEntry(
-                        id = syncId,
-                        timestampMs = sentAtMs,
-                        webhookId = webhook.id,
-                        webhookName = webhook.name,
-                        targetDates = targetDateStrings,
+            for ((batchIdx, batch) in batches.withIndex()) {
+                val batchNumber = batchIdx + 1
+                if (totalBatches > 1) {
+                    _activeSyncState.value = ActiveSyncState(
                         trigger = trigger,
-                        outcome = DeliveryOutcome.SUCCESS,
-                        httpCode = deliveryResult.httpCode,
-                        durationMs = deliveryResult.durationMs,
-                        daysSent = snapshotsToSend.size,
-                        message = "Delivered ${snapshotsToSend.size} day(s) (HTTP ${deliveryResult.httpCode})."
+                        webhookId = singleTargetWebhook?.id,
+                        currentBatch = batchNumber,
+                        totalBatches = totalBatches,
+                        daysDelivered = deliveredDays,
+                        totalDays = totalDays
                     )
-                    settingsRepository.recordWebhookDelivery(
-                        webhookId = webhook.id,
-                        entry = entry,
-                        newLastFinalizedDate = newWatermark,
-                        syncedAtMs = sentAtMs
-                    )
+                }
+
+                val batchTargetDates = batch.map { it.date }
+                val syncId = idGenerator()
+                val sentAtMs = clockMs()
+                val payload = SyncPayload(
+                    syncId = syncId,
+                    trigger = trigger.name,
+                    sentAt = formatIsoOffset(sentAtMs, zoneId),
+                    device = devicePayload,
+                    timezone = zoneId.id,
+                    days = batch.map { it.toWirePayload(zoneId) }
+                )
+                val jsonBody = json.encodeToString(payload)
+
+                val deliveryResult = webhookClient.postJson(
+                    url = webhook.url,
+                    deliveryId = syncId,
+                    customHeaders = webhook.headers,
+                    jsonBody = jsonBody,
+                    allConfiguredUrls = allConfiguredUrls
+                )
+
+                when (deliveryResult) {
+                    is WebhookDeliveryResult.Success -> {
+                        val newWatermark = computeBatchWatermark(batch = batch, today = today)
+                        val batchMessage = if (totalBatches > 1) {
+                            "Delivered ${batch.size} day(s) (batch $batchNumber/$totalBatches, HTTP ${deliveryResult.httpCode})."
+                        } else {
+                            "Delivered ${batch.size} day(s) (HTTP ${deliveryResult.httpCode})."
+                        }
+                        val batchEntry = DeliveryLogEntry(
+                            id = syncId,
+                            timestampMs = sentAtMs,
+                            webhookId = webhook.id,
+                            webhookName = webhook.name,
+                            targetDates = batchTargetDates,
+                            trigger = trigger,
+                            outcome = DeliveryOutcome.SUCCESS,
+                            httpCode = deliveryResult.httpCode,
+                            durationMs = deliveryResult.durationMs,
+                            daysSent = batch.size,
+                            message = batchMessage
+                        )
+                        settingsRepository.recordWebhookDelivery(
+                            webhookId = webhook.id,
+                            entry = batchEntry,
+                            newLastFinalizedDate = newWatermark,
+                            syncedAtMs = sentAtMs
+                        )
+                        deliveredDays += batch.size
+                        completedBatches += 1
+                        totalDurationMs += deliveryResult.durationMs
+                        deliveredDateStrings.addAll(batchTargetDates)
+                        lastSuccessEntry = batchEntry
+                    }
+
+                    is WebhookDeliveryResult.RetryableFailure -> {
+                        failedResult = recordBatchFailure(
+                            webhook = webhook,
+                            trigger = trigger,
+                            outcome = DeliveryOutcome.RETRYABLE_FAILURE,
+                            shouldRetry = true,
+                            httpCode = deliveryResult.httpCode,
+                            durationMs = deliveryResult.durationMs,
+                            summary = deliveryResult.summary,
+                            syncId = syncId,
+                            sentAtMs = sentAtMs,
+                            batchTargetDates = batchTargetDates,
+                            batchSize = batch.size,
+                            batchNumber = batchNumber,
+                            totalBatches = totalBatches,
+                            deliveredDays = deliveredDays,
+                            totalDays = totalDays,
+                            completedBatches = completedBatches
+                        )
+                        break
+                    }
+
+                    is WebhookDeliveryResult.PermanentFailure -> {
+                        failedResult = recordBatchFailure(
+                            webhook = webhook,
+                            trigger = trigger,
+                            outcome = DeliveryOutcome.PERMANENT_FAILURE,
+                            shouldRetry = false,
+                            httpCode = deliveryResult.httpCode,
+                            durationMs = deliveryResult.durationMs,
+                            summary = deliveryResult.summary,
+                            syncId = syncId,
+                            sentAtMs = sentAtMs,
+                            batchTargetDates = batchTargetDates,
+                            batchSize = batch.size,
+                            batchNumber = batchNumber,
+                            totalBatches = totalBatches,
+                            deliveredDays = deliveredDays,
+                            totalDays = totalDays,
+                            completedBatches = completedBatches
+                        )
+                        break
+                    }
+                }
+            }
+
+            if (failedResult != null) {
+                results.add(failedResult)
+            } else {
+                val finalEntry = requireNotNull(lastSuccessEntry)
+                if (totalBatches > 1) {
+                    val summaryMessage =
+                        "Delivered $deliveredDays day(s) across $totalBatches batches (HTTP ${finalEntry.httpCode})."
                     results.add(
                         WebhookSyncResult(
                             webhookId = webhook.id,
                             webhookName = webhook.name,
                             outcome = DeliveryOutcome.SUCCESS,
-                            entry = entry,
-                            shouldRetry = false
+                            entry = finalEntry.copy(
+                                targetDates = deliveredDateStrings,
+                                durationMs = totalDurationMs,
+                                daysSent = deliveredDays,
+                                message = summaryMessage
+                            ),
+                            shouldRetry = false,
+                            daysDelivered = deliveredDays,
+                            totalDays = totalDays,
+                            batchesCompleted = completedBatches,
+                            totalBatches = totalBatches,
+                            summary = summaryMessage
                         )
                     )
-                }
-
-                is WebhookDeliveryResult.RetryableFailure -> {
-                    val entry = DeliveryLogEntry(
-                        id = syncId,
-                        timestampMs = sentAtMs,
-                        webhookId = webhook.id,
-                        webhookName = webhook.name,
-                        targetDates = targetDateStrings,
-                        trigger = trigger,
-                        outcome = DeliveryOutcome.RETRYABLE_FAILURE,
-                        httpCode = deliveryResult.httpCode,
-                        durationMs = deliveryResult.durationMs,
-                        daysSent = snapshotsToSend.size,
-                        message = deliveryResult.summary
-                    )
-                    settingsRepository.recordWebhookDelivery(
-                        webhookId = webhook.id,
-                        entry = entry
-                    )
+                } else {
                     results.add(
                         WebhookSyncResult(
                             webhookId = webhook.id,
                             webhookName = webhook.name,
-                            outcome = DeliveryOutcome.RETRYABLE_FAILURE,
-                            entry = entry,
-                            shouldRetry = true
-                        )
-                    )
-                }
-
-                is WebhookDeliveryResult.PermanentFailure -> {
-                    val entry = DeliveryLogEntry(
-                        id = syncId,
-                        timestampMs = sentAtMs,
-                        webhookId = webhook.id,
-                        webhookName = webhook.name,
-                        targetDates = targetDateStrings,
-                        trigger = trigger,
-                        outcome = DeliveryOutcome.PERMANENT_FAILURE,
-                        httpCode = deliveryResult.httpCode,
-                        durationMs = deliveryResult.durationMs,
-                        daysSent = snapshotsToSend.size,
-                        message = deliveryResult.summary
-                    )
-                    settingsRepository.recordWebhookDelivery(
-                        webhookId = webhook.id,
-                        entry = entry
-                    )
-                    results.add(
-                        WebhookSyncResult(
-                            webhookId = webhook.id,
-                            webhookName = webhook.name,
-                            outcome = DeliveryOutcome.PERMANENT_FAILURE,
-                            entry = entry,
-                            shouldRetry = false
+                            outcome = DeliveryOutcome.SUCCESS,
+                            entry = finalEntry,
+                            shouldRetry = false,
+                            daysDelivered = deliveredDays,
+                            totalDays = totalDays,
+                            batchesCompleted = 1,
+                            totalBatches = 1,
+                            summary = finalEntry.message
                         )
                     )
                 }
@@ -491,6 +583,67 @@ class SyncCoordinator(
             shouldRetry = results.any { it.shouldRetry },
             skippedReason = null,
             todayForegroundMs = todaySnapshotMs
+        )
+    }
+
+    private suspend fun recordBatchFailure(
+        webhook: WebhookEndpoint,
+        trigger: SyncTrigger,
+        outcome: DeliveryOutcome,
+        shouldRetry: Boolean,
+        httpCode: Int?,
+        durationMs: Long,
+        summary: String,
+        syncId: String,
+        sentAtMs: Long,
+        batchTargetDates: List<String>,
+        batchSize: Int,
+        batchNumber: Int,
+        totalBatches: Int,
+        deliveredDays: Int,
+        totalDays: Int,
+        completedBatches: Int
+    ): WebhookSyncResult {
+        val batchLogMessage = if (totalBatches > 1) {
+            truncateMessage("Batch $batchNumber/$totalBatches failed: $summary")
+        } else {
+            summary
+        }
+        val batchEntry = DeliveryLogEntry(
+            id = syncId,
+            timestampMs = sentAtMs,
+            webhookId = webhook.id,
+            webhookName = webhook.name,
+            targetDates = batchTargetDates,
+            trigger = trigger,
+            outcome = outcome,
+            httpCode = httpCode,
+            durationMs = durationMs,
+            daysSent = batchSize,
+            message = batchLogMessage
+        )
+        settingsRepository.recordWebhookDelivery(
+            webhookId = webhook.id,
+            entry = batchEntry
+        )
+        val resultSummary = when {
+            totalBatches == 1 -> summary
+            deliveredDays > 0 -> truncateMessage(
+                "Delivered $deliveredDays/$totalDays day(s) before batch $batchNumber/$totalBatches failed: $summary"
+            )
+            else -> batchLogMessage
+        }
+        return WebhookSyncResult(
+            webhookId = webhook.id,
+            webhookName = webhook.name,
+            outcome = outcome,
+            entry = if (totalBatches > 1) batchEntry.copy(message = resultSummary) else batchEntry,
+            shouldRetry = shouldRetry,
+            daysDelivered = deliveredDays,
+            totalDays = totalDays,
+            batchesCompleted = completedBatches,
+            totalBatches = totalBatches,
+            summary = resultSummary
         )
     }
 
@@ -751,8 +904,30 @@ class SyncCoordinator(
     }
 
     companion object {
-        const val MAX_HISTORY_PAST_DAYS = 7L
+        const val MAX_HISTORY_PAST_DAYS = 365L
+        const val MAX_DAYS_PER_PAYLOAD = 7
         private const val ALL_WEBHOOKS_LABEL = "All Webhooks"
+
+        internal fun computeBatchWatermark(
+            batch: List<DailyUsageSnapshot>,
+            today: LocalDate
+        ): String? {
+            if (batch.isEmpty()) return today.minusDays(1L).toString()
+            val todayStr = today.toString()
+            return if (batch.any { it.date == todayStr }) {
+                today.minusDays(1L).toString()
+            } else {
+                batch.filter { it.isFinal }.maxOfOrNull { it.date }
+            }
+        }
+
+        private fun truncateMessage(text: String): String {
+            return if (text.length > WebhookClient.MAX_ERROR_SNIPPET_LENGTH) {
+                text.take(WebhookClient.MAX_ERROR_SNIPPET_LENGTH - 1) + "…"
+            } else {
+                text
+            }
+        }
 
         internal fun computeCandidateDates(
             trigger: SyncTrigger,

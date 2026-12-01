@@ -14,6 +14,7 @@
     <string name="action_test">Test</string>
     <string name="action_sync_now">Sync Now</string>
     <string name="action_backfill">Backfill</string>
+    <string name="action_backfilling_batch">Backfilling %1$d/%2$d…</string>
     <string name="action_reset">Reset</string>
     <string name="action_clear">Clear</string>
     <string name="cd_warning_icon">Warning</string>
@@ -51,7 +52,20 @@
     <string name="webhook_last_synced_format">Last synced %1$s</string>
     <string name="webhook_never_synced">Never synced</string>
     <string name="webhook_backfill_title">Backfill %1$s?</string>
-    <string name="webhook_backfill_body">Send all available retained daily screen-time snapshots (up to the last 7 days) plus today to %1$s.</string>
+    <string name="webhook_backfill_checking">Checking available device history…</string>
+    <plurals name="webhook_backfill_ready_past_days">
+        <item quantity="one">Found %1$d past day (%2$s) plus today to send to %3$s.</item>
+        <item quantity="other">Found %1$d past days (%2$s) plus today to send to %3$s.</item>
+    </plurals>
+    <string name="webhook_backfill_ready_today_only">Only today\'s usage is currently retained on this device to send to %1$s.</string>
+    <plurals name="webhook_backfill_summary_fallback_note">
+        <item quantity="one">%1$d older day uses Android\'s daily summary fallback (app foreground totals only; screen-on and unlock counts are 0).</item>
+        <item quantity="other">%1$d older days use Android\'s daily summary fallback (app foreground totals only; screen-on and unlock counts are 0).</item>
+    </plurals>
+    <string name="webhook_backfill_retention_helper">Usage Hook can only read history retained by Android\'s UsageStatsManager (Digital Wellbeing maintains a separate private local cache).</string>
+    <string name="webhook_backfill_user_locked">Device is currently locked. Unlock your device and try again.</string>
+    <string name="webhook_backfill_permission_missing">Usage Access permission is not granted. Enable it in Settings first.</string>
+    <string name="webhook_backfill_error_generic">Failed to check available device history.</string>
     <string name="webhook_delete_title">Delete %1$s?</string>
     <string name="webhook_delete_body">Remove %1$s and its encrypted URL, custom headers, and sync watermark. Delivery logs are kept.</string>
     <string name="webhook_editor_add_title">Add Webhook</string>

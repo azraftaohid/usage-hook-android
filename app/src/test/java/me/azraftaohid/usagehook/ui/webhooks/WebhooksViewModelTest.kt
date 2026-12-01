@@ -25,6 +25,7 @@ import me.azraftaohid.usagehook.data.SyncInterval
 import me.azraftaohid.usagehook.data.SyncTrigger
 import me.azraftaohid.usagehook.data.ValidationResult
 import me.azraftaohid.usagehook.data.WebhookEndpoint
+import me.azraftaohid.usagehook.sync.ActiveSyncState
 import me.azraftaohid.usagehook.sync.SyncCoordinator
 import me.azraftaohid.usagehook.sync.WebhookDeliveryResult
 import me.azraftaohid.usagehook.sync.WebhookSender
@@ -180,18 +181,26 @@ class WebhooksViewModelTest {
     }
 
     private class FakeUsageDataSource(
-        private val retainedEarliestDate: LocalDate? = LocalDate.of(2026, 11, 25)
+        var probeResult: RetentionProbeResult = RetentionProbeResult.Success(LocalDate.of(2026, 11, 25))
     ) : UsageDataSource {
+        var probeCalls = 0
+        val requestedEarliestEventDates = mutableListOf<LocalDate?>()
+
         override fun probeEarliestRetainedDate(
             nowMs: Long,
             zoneId: ZoneId
-        ): RetentionProbeResult = RetentionProbeResult.Success(retainedEarliestDate)
+        ): RetentionProbeResult {
+            probeCalls++
+            return probeResult
+        }
 
         override fun readSnapshotsForDates(
             dates: List<LocalDate>,
             zoneId: ZoneId,
-            nowMs: Long
+            nowMs: Long,
+            earliestEventDate: LocalDate?
         ): UsageReadResult {
+            requestedEarliestEventDates.add(earliestEventDate)
             val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
             val snapshots = dates.map { date ->
                 val startMs = date.atStartOfDay(zoneId).toInstant().toEpochMilli()
@@ -231,6 +240,7 @@ class WebhooksViewModelTest {
     private class FakeWebhookSender : WebhookSender {
         val postedUrls = mutableListOf<String>()
         var blockGate: CompletableDeferred<Unit>? = null
+        var onBeforePost: (suspend (Int) -> Unit)? = null
 
         override suspend fun postJson(
             url: String,
@@ -239,6 +249,7 @@ class WebhooksViewModelTest {
             jsonBody: String,
             allConfiguredUrls: Collection<String>
         ): WebhookDeliveryResult {
+            onBeforePost?.invoke(postedUrls.size)
             blockGate?.await()
             postedUrls.add(url)
             return WebhookDeliveryResult.Success(httpCode = 200, durationMs = 25L)
@@ -265,9 +276,10 @@ class WebhooksViewModelTest {
     fun `saveWebhook validates name, url, and headers and saves valid cleartext http endpoint`() =
         runTest(testDispatcher) {
             val store = FakeSettingsStore(AppSettings(deviceId = "dev-1", deviceLabel = "Pixel"))
+            val usageSource = FakeUsageDataSource()
             val coordinator = SyncCoordinator(
                 settingsRepository = store,
-                usageStatsReader = FakeUsageDataSource(),
+                usageStatsReader = usageSource,
                 webhookClient = FakeWebhookSender(),
                 json = json
             )
@@ -275,8 +287,10 @@ class WebhooksViewModelTest {
             val vm = WebhooksViewModel(
                 settingsRepository = store,
                 syncCoordinator = coordinator,
+                usageStatsReader = usageSource,
                 applicationScope = appScope,
-                permissionChecker = { true }
+                permissionChecker = { true },
+                ioDispatcher = testDispatcher
             )
             backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
                 vm.uiState.collect {}
@@ -342,9 +356,10 @@ class WebhooksViewModelTest {
                     webhooks = listOf(initialEndpoint)
                 )
             )
+            val usageSource = FakeUsageDataSource()
             val coordinator = SyncCoordinator(
                 settingsRepository = store,
-                usageStatsReader = FakeUsageDataSource(),
+                usageStatsReader = usageSource,
                 webhookClient = FakeWebhookSender(),
                 json = json
             )
@@ -352,8 +367,10 @@ class WebhooksViewModelTest {
             val vm = WebhooksViewModel(
                 settingsRepository = store,
                 syncCoordinator = coordinator,
+                usageStatsReader = usageSource,
                 applicationScope = appScope,
-                permissionChecker = { true }
+                permissionChecker = { true },
+                ioDispatcher = testDispatcher
             )
             backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
                 vm.uiState.collect {}
@@ -410,9 +427,12 @@ class WebhooksViewModelTest {
                 .atZone(ZoneId.of("UTC"))
                 .toInstant()
                 .toEpochMilli()
+            val usageSource = FakeUsageDataSource(
+                RetentionProbeResult.Success(LocalDate.of(2026, 11, 28))
+            )
             val coordinator = SyncCoordinator(
                 settingsRepository = store,
-                usageStatsReader = FakeUsageDataSource(LocalDate.of(2026, 11, 28)),
+                usageStatsReader = usageSource,
                 webhookClient = sender,
                 json = json,
                 clockMs = { fixedNowMs }
@@ -422,8 +442,12 @@ class WebhooksViewModelTest {
             val vm = WebhooksViewModel(
                 settingsRepository = store,
                 syncCoordinator = coordinator,
+                usageStatsReader = usageSource,
                 applicationScope = appScope,
-                permissionChecker = { permission }
+                permissionChecker = { permission },
+                ioDispatcher = testDispatcher,
+                clockMs = { fixedNowMs },
+                zoneProvider = { ZoneId.of("UTC") }
             )
             backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
                 vm.uiState.collect {}
@@ -474,9 +498,10 @@ class WebhooksViewModelTest {
                 credentialsCorrupted = true
             )
         )
+        val usageSource = FakeUsageDataSource()
         val coordinator = SyncCoordinator(
             settingsRepository = store,
-            usageStatsReader = FakeUsageDataSource(),
+            usageStatsReader = usageSource,
             webhookClient = FakeWebhookSender(),
             json = json
         )
@@ -484,8 +509,10 @@ class WebhooksViewModelTest {
         val vm = WebhooksViewModel(
             settingsRepository = store,
             syncCoordinator = coordinator,
+            usageStatsReader = usageSource,
             applicationScope = appScope,
-            permissionChecker = { true }
+            permissionChecker = { true },
+            ioDispatcher = testDispatcher
         )
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             vm.uiState.collect {}
@@ -497,5 +524,409 @@ class WebhooksViewModelTest {
         advanceUntilIdle()
         assertFalse(vm.uiState.value.credentialsCorrupted)
         assertFalse(store.snapshot().credentialsCorrupted)
+    }
+
+    @Test
+    fun `prepareBackfill transitions Loading to Ready with mixed event and daily-stats counts, UserLocked, Error, and dismiss`() =
+        runTest(testDispatcher) {
+            val zone = ZoneId.of("UTC")
+            val fixedNowMs = LocalDate.of(2026, 11, 30)
+                .atTime(15, 0)
+                .atZone(zone)
+                .toInstant()
+                .toEpochMilli()
+            val endpoint = WebhookEndpoint(
+                id = "wh-1",
+                name = "Analytics",
+                url = "https://hooks.example.com/usage",
+                enabled = true
+            )
+            val store = FakeSettingsStore(
+                AppSettings(
+                    deviceId = "dev-1",
+                    deviceLabel = "Pixel",
+                    webhooks = listOf(endpoint)
+                )
+            )
+            val usageSource = FakeUsageDataSource(
+                probeResult = RetentionProbeResult.Success(
+                    earliestRetainedDate = LocalDate.of(2026, 11, 12),
+                    earliestEventDate = LocalDate.of(2026, 11, 25),
+                    earliestDailyStatsDate = LocalDate.of(2026, 11, 12)
+                )
+            )
+            val coordinator = SyncCoordinator(
+                settingsRepository = store,
+                usageStatsReader = usageSource,
+                webhookClient = FakeWebhookSender(),
+                json = json,
+                clockMs = { fixedNowMs }
+            )
+            val appScope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+            val vm = WebhooksViewModel(
+                settingsRepository = store,
+                syncCoordinator = coordinator,
+                usageStatsReader = usageSource,
+                applicationScope = appScope,
+                permissionChecker = { true },
+                ioDispatcher = testDispatcher,
+                clockMs = { fixedNowMs },
+                zoneProvider = { zone }
+            )
+            val observedProbeStates = mutableListOf<BackfillProbeUiState>()
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                vm.uiState.collect { state ->
+                    if (observedProbeStates.lastOrNull() != state.backfillProbeState) {
+                        observedProbeStates.add(state.backfillProbeState)
+                    }
+                }
+            }
+            advanceUntilIdle()
+            assertEquals(BackfillProbeUiState.Idle, vm.uiState.value.backfillProbeState)
+
+            vm.prepareBackfill("wh-1")
+            advanceUntilIdle()
+
+            val ready = vm.uiState.value.backfillProbeState as BackfillProbeUiState.Ready
+            assertEquals(
+                listOf(BackfillProbeUiState.Idle, BackfillProbeUiState.Loading("wh-1"), ready),
+                observedProbeStates
+            )
+            assertEquals("wh-1", ready.webhookId)
+            assertEquals(LocalDate.of(2026, 11, 12), ready.earliestRetainedDate)
+            assertEquals(LocalDate.of(2026, 11, 29), ready.rangeEndDate)
+            assertEquals(18, ready.pastDaysCount)
+            assertEquals(13, ready.summaryOnlyDaysCount)
+
+            vm.dismissBackfillPrompt()
+            advanceUntilIdle()
+            assertEquals(BackfillProbeUiState.Idle, vm.uiState.value.backfillProbeState)
+
+            // UserLocked probe outcome
+            usageSource.probeResult = RetentionProbeResult.UserLocked
+            vm.prepareBackfill("wh-1")
+            advanceUntilIdle()
+            assertEquals(BackfillProbeUiState.UserLocked("wh-1"), vm.uiState.value.backfillProbeState)
+
+            // Error probe outcome
+            usageSource.probeResult = RetentionProbeResult.Error("UsageStatsManager failed")
+            vm.prepareBackfill("wh-1")
+            advanceUntilIdle()
+            assertEquals(
+                BackfillProbeUiState.Error("wh-1", "UsageStatsManager failed"),
+                vm.uiState.value.backfillProbeState
+            )
+
+            // Today-only retained case
+            usageSource.probeResult = RetentionProbeResult.Success(earliestRetainedDate = null)
+            vm.prepareBackfill("wh-1")
+            advanceUntilIdle()
+            val todayOnly = vm.uiState.value.backfillProbeState as BackfillProbeUiState.Ready
+            assertEquals(0, todayOnly.pastDaysCount)
+            assertEquals(0, todayOnly.summaryOnlyDaysCount)
+            assertNull(todayOnly.rangeEndDate)
+        }
+
+    @Test
+    fun `multi-batch backfill dismisses prompt, exposes live batch progress via activeSyncState, and shows summary snackbar`() =
+        runTest(testDispatcher) {
+            val zone = ZoneId.of("UTC")
+            val fixedNowMs = LocalDate.of(2026, 11, 30)
+                .atTime(15, 0)
+                .atZone(zone)
+                .toInstant()
+                .toEpochMilli()
+            val endpoint = WebhookEndpoint(
+                id = "wh-1",
+                name = "Analytics",
+                url = "https://hooks.example.com/usage",
+                enabled = true
+            )
+            val store = FakeSettingsStore(
+                AppSettings(
+                    deviceId = "dev-1",
+                    deviceLabel = "Pixel",
+                    webhooks = listOf(endpoint)
+                )
+            )
+            // 18 past days (Nov 12..Nov 29) + today (Nov 30) = 19 days -> 3 batches (7, 7, 5)
+            val usageSource = FakeUsageDataSource(
+                probeResult = RetentionProbeResult.Success(
+                    earliestRetainedDate = LocalDate.of(2026, 11, 12),
+                    earliestEventDate = LocalDate.of(2026, 11, 25),
+                    earliestDailyStatsDate = LocalDate.of(2026, 11, 12)
+                )
+            )
+            val batchGates = listOf(
+                CompletableDeferred<Unit>(),
+                CompletableDeferred<Unit>(),
+                CompletableDeferred<Unit>()
+            )
+            val sender = FakeWebhookSender().apply {
+                onBeforePost = { index -> batchGates[index].await() }
+            }
+            val coordinator = SyncCoordinator(
+                settingsRepository = store,
+                usageStatsReader = usageSource,
+                webhookClient = sender,
+                json = json,
+                clockMs = { fixedNowMs }
+            )
+            val appScope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+            val vm = WebhooksViewModel(
+                settingsRepository = store,
+                syncCoordinator = coordinator,
+                usageStatsReader = usageSource,
+                applicationScope = appScope,
+                permissionChecker = { true },
+                ioDispatcher = testDispatcher,
+                clockMs = { fixedNowMs },
+                zoneProvider = { zone }
+            )
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                vm.uiState.collect {}
+            }
+            advanceUntilIdle()
+
+            vm.prepareBackfill("wh-1")
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.backfillProbeState is BackfillProbeUiState.Ready)
+
+            vm.backfillWebhook("wh-1")
+            advanceUntilIdle()
+
+            // Prompt dismissed immediately, batch 1/3 in flight
+            assertEquals(BackfillProbeUiState.Idle, vm.uiState.value.backfillProbeState)
+            assertEquals(
+                ActiveSyncState(
+                    trigger = SyncTrigger.BACKFILL,
+                    webhookId = "wh-1",
+                    currentBatch = 1,
+                    totalBatches = 3,
+                    daysDelivered = 0,
+                    totalDays = 19
+                ),
+                vm.uiState.value.activeSyncState
+            )
+
+            batchGates[0].complete(Unit)
+            advanceUntilIdle()
+            assertEquals(
+                ActiveSyncState(
+                    trigger = SyncTrigger.BACKFILL,
+                    webhookId = "wh-1",
+                    currentBatch = 2,
+                    totalBatches = 3,
+                    daysDelivered = 7,
+                    totalDays = 19
+                ),
+                vm.uiState.value.activeSyncState
+            )
+
+            batchGates[1].complete(Unit)
+            advanceUntilIdle()
+            assertEquals(
+                ActiveSyncState(
+                    trigger = SyncTrigger.BACKFILL,
+                    webhookId = "wh-1",
+                    currentBatch = 3,
+                    totalBatches = 3,
+                    daysDelivered = 14,
+                    totalDays = 19
+                ),
+                vm.uiState.value.activeSyncState
+            )
+
+            batchGates[2].complete(Unit)
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.isAnySyncActive)
+            assertEquals(3, sender.postedUrls.size)
+            assertEquals(1, usageSource.probeCalls)
+            assertEquals(listOf(LocalDate.of(2026, 11, 25)), usageSource.requestedEarliestEventDates)
+            assertEquals(
+                "Delivered 19 day(s) across 3 batches (HTTP 200).",
+                vm.uiState.value.snackbarMessage
+            )
+        }
+
+    @Test
+    fun `prepareBackfill computes exact gap-aware counts from observed date sets and reuses fresh probe only within TTL`() =
+        runTest(testDispatcher) {
+            val zone = ZoneId.of("UTC")
+            var currentNowMs = LocalDate.of(2026, 11, 30)
+                .atTime(15, 0)
+                .atZone(zone)
+                .toInstant()
+                .toEpochMilli()
+            val endpoint = WebhookEndpoint(
+                id = "wh-1",
+                name = "Analytics",
+                url = "https://hooks.example.com/usage",
+                enabled = true
+            )
+            val store = FakeSettingsStore(
+                AppSettings(
+                    deviceId = "dev-1",
+                    deviceLabel = "Pixel",
+                    webhooks = listOf(endpoint)
+                )
+            )
+            val usageSource = FakeUsageDataSource(
+                probeResult = RetentionProbeResult.Success(
+                    earliestRetainedDate = LocalDate.of(2026, 11, 10),
+                    earliestEventDate = LocalDate.of(2026, 11, 25),
+                    earliestDailyStatsDate = LocalDate.of(2026, 11, 10),
+                    observedEventDates = setOf(
+                        LocalDate.of(2026, 11, 25),
+                        LocalDate.of(2026, 11, 27),
+                        LocalDate.of(2026, 11, 30) // today: excluded from pastDaysCount
+                    ),
+                    observedDailyStatsDates = setOf(
+                        LocalDate.of(2026, 11, 10), // summary-only
+                        LocalDate.of(2026, 11, 15), // summary-only (with gaps Nov 11..14, Nov 16..24)
+                        LocalDate.of(2026, 11, 25), // overlapped with events -> not summary-only
+                        LocalDate.of(2026, 11, 28)  // summary-only gap after earliestEventDate
+                    )
+                )
+            )
+            val sender = FakeWebhookSender()
+            val coordinator = SyncCoordinator(
+                settingsRepository = store,
+                usageStatsReader = usageSource,
+                webhookClient = sender,
+                json = json,
+                clockMs = { currentNowMs }
+            )
+            val appScope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+            val vm = WebhooksViewModel(
+                settingsRepository = store,
+                syncCoordinator = coordinator,
+                usageStatsReader = usageSource,
+                applicationScope = appScope,
+                permissionChecker = { true },
+                ioDispatcher = testDispatcher,
+                clockMs = { currentNowMs },
+                zoneProvider = { zone }
+            )
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                vm.uiState.collect {}
+            }
+            advanceUntilIdle()
+
+            vm.prepareBackfill("wh-1")
+            advanceUntilIdle()
+
+            val ready = vm.uiState.value.backfillProbeState as BackfillProbeUiState.Ready
+            assertEquals(1, usageSource.probeCalls)
+            assertEquals(5, ready.pastDaysCount) // Nov 10, 15, 25, 27, 28
+            assertEquals(3, ready.summaryOnlyDaysCount) // Nov 10, 15, 28
+            assertEquals(LocalDate.of(2026, 11, 10), ready.earliestRetainedDate)
+            assertEquals(LocalDate.of(2026, 11, 28), ready.rangeEndDate)
+
+            // Confirm within TTL (30s later): reuses cached probe -> no second probe call
+            currentNowMs += 30_000L
+            vm.backfillWebhook("wh-1")
+            advanceUntilIdle()
+            assertEquals(1, usageSource.probeCalls)
+            assertEquals(listOf(LocalDate.of(2026, 11, 25)), usageSource.requestedEarliestEventDates)
+
+            // Prepare again and let TTL expire (61s later) -> SyncCoordinator probes again
+            vm.prepareBackfill("wh-1")
+            advanceUntilIdle()
+            assertEquals(2, usageSource.probeCalls)
+
+            currentNowMs += WebhooksViewModel.PROBE_CACHE_TTL_MS + 1_000L
+            vm.backfillWebhook("wh-1")
+            advanceUntilIdle()
+            assertEquals(3, usageSource.probeCalls)
+        }
+
+    @Test
+    fun `deleteWebhook dismisses open backfill prompt targeting the deleted webhook`() =
+        runTest(testDispatcher) {
+            val endpoint1 = WebhookEndpoint(
+                id = "wh-1",
+                name = "One",
+                url = "https://one.example.com/hook",
+                enabled = true
+            )
+            val endpoint2 = WebhookEndpoint(
+                id = "wh-2",
+                name = "Two",
+                url = "https://two.example.com/hook",
+                enabled = true
+            )
+            val store = FakeSettingsStore(
+                AppSettings(
+                    deviceId = "dev-1",
+                    deviceLabel = "Pixel",
+                    webhooks = listOf(endpoint1, endpoint2)
+                )
+            )
+            val usageSource = FakeUsageDataSource()
+            val coordinator = SyncCoordinator(
+                settingsRepository = store,
+                usageStatsReader = usageSource,
+                webhookClient = FakeWebhookSender(),
+                json = json
+            )
+            val appScope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+            val vm = WebhooksViewModel(
+                settingsRepository = store,
+                syncCoordinator = coordinator,
+                usageStatsReader = usageSource,
+                applicationScope = appScope,
+                permissionChecker = { true },
+                ioDispatcher = testDispatcher
+            )
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                vm.uiState.collect {}
+            }
+            advanceUntilIdle()
+
+            vm.prepareBackfill("wh-1")
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.backfillProbeState is BackfillProbeUiState.Ready)
+
+            // Deleting a different webhook preserves wh-1's open prompt
+            vm.deleteWebhook("wh-2")
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.backfillProbeState is BackfillProbeUiState.Ready)
+
+            // Deleting wh-1 dismisses the open prompt immediately
+            vm.deleteWebhook("wh-1")
+            advanceUntilIdle()
+            assertEquals(BackfillProbeUiState.Idle, vm.uiState.value.backfillProbeState)
+        }
+
+    @Test
+    fun `formatDateRange includes year when spanning years or outside referenceYear`() {
+        assertEquals(
+            "Nov 12 – Nov 29",
+            me.azraftaohid.usagehook.ui.formatDateRange(
+                start = LocalDate.of(2026, 11, 12),
+                end = LocalDate.of(2026, 11, 29),
+                locale = java.util.Locale.US,
+                referenceYear = 2026
+            )
+        )
+        assertEquals(
+            "Dec 28, 2025 – Jan 3, 2026",
+            me.azraftaohid.usagehook.ui.formatDateRange(
+                start = LocalDate.of(2025, 12, 28),
+                end = LocalDate.of(2026, 1, 3),
+                locale = java.util.Locale.US,
+                referenceYear = 2026
+            )
+        )
+        assertEquals(
+            "Dec 20, 2025 – Dec 31, 2025",
+            me.azraftaohid.usagehook.ui.formatDateRange(
+                start = LocalDate.of(2025, 12, 20),
+                end = LocalDate.of(2025, 12, 31),
+                locale = java.util.Locale.US,
+                referenceYear = 2026
+            )
+        )
     }
 }

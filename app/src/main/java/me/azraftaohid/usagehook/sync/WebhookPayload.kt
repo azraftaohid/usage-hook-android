@@ -3,6 +3,7 @@ package me.azraftaohid.usagehook.sync
 import kotlinx.serialization.Serializable
 import me.azraftaohid.usagehook.usage.AppUsageSummary
 import me.azraftaohid.usagehook.usage.DailyUsageSnapshot
+import me.azraftaohid.usagehook.usage.SnapshotDataSource
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
@@ -35,7 +36,8 @@ data class DayUsagePayload(
     val totalAppForegroundMs: Long,
     val screenOnCount: Int,
     val unlockCount: Int,
-    val apps: List<AppUsagePayload>
+    val apps: List<AppUsagePayload>,
+    val dataSource: String = "events"
 )
 
 @Serializable
@@ -84,7 +86,11 @@ internal fun DailyUsageSnapshot.toWirePayload(zoneId: ZoneId): DayUsagePayload {
         totalAppForegroundMs = totalAppForegroundMs,
         screenOnCount = screenOnCount,
         unlockCount = unlockCount,
-        apps = apps.map { it.toWirePayload(zoneId) }
+        apps = apps.map { it.toWirePayload(zoneId) },
+        dataSource = when (dataSource) {
+            SnapshotDataSource.EVENTS -> "events"
+            SnapshotDataSource.DAILY_STATS -> "daily_stats"
+        }
     )
 }
 

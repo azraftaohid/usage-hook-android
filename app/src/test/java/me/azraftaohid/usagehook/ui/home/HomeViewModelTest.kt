@@ -126,7 +126,8 @@ class HomeViewModelTest {
         override fun readSnapshotsForDates(
             dates: List<LocalDate>,
             zoneId: ZoneId,
-            nowMs: Long
+            nowMs: Long,
+            earliestEventDate: LocalDate?
         ): UsageReadResult {
             val today = Instant.ofEpochMilli(nowMs).atZone(zoneId).toLocalDate()
             val snapshots = dates.mapIndexed { idx, date ->

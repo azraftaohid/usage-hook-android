@@ -27,6 +27,7 @@ import me.azraftaohid.usagehook.usage.AppUsageSummary
 import me.azraftaohid.usagehook.usage.DailyUsageSnapshot
 import me.azraftaohid.usagehook.usage.RawEventsExportResult
 import me.azraftaohid.usagehook.usage.RetentionProbeResult
+import me.azraftaohid.usagehook.usage.SnapshotDataSource
 import me.azraftaohid.usagehook.usage.UsageDataSource
 import me.azraftaohid.usagehook.usage.UsageReadResult
 import org.junit.Assert.assertEquals
@@ -178,6 +179,7 @@ class SyncCoordinatorTest {
         var probeCalls = 0
         var readCalls = 0
         val requestedDateBatches = mutableListOf<List<LocalDate>>()
+        val requestedEarliestEventDates = mutableListOf<LocalDate?>()
 
         override fun probeEarliestRetainedDate(nowMs: Long, zoneId: ZoneId): RetentionProbeResult {
             probeCalls++
@@ -187,10 +189,12 @@ class SyncCoordinatorTest {
         override fun readSnapshotsForDates(
             dates: List<LocalDate>,
             zoneId: ZoneId,
-            nowMs: Long
+            nowMs: Long,
+            earliestEventDate: LocalDate?
         ): UsageReadResult {
             readCalls++
             requestedDateBatches.add(dates)
+            requestedEarliestEventDates.add(earliestEventDate)
             forcedReadResult?.let { return it }
             return UsageReadResult.Success(
                 dates.map { date ->
@@ -745,6 +749,368 @@ class SyncCoordinatorTest {
         )
     }
 
+    @Test
+    fun `backfill spanning 22 past days plus today chunks into 4 chronological POSTs with distinct syncIds and progressive watermarks`() = runTest {
+        val earliest = today.minusDays(22) // 2026-11-07 .. 2026-11-29 = 23 days -> 4 batches (7, 7, 7, 2)
+        val allDates = (22L downTo 0L).map { today.minusDays(it) }
+        val snapshots = allDates.associateWith { date ->
+            val isToday = date == today
+            val source = if (date.isBefore(today.minusDays(5))) {
+                SnapshotDataSource.DAILY_STATS
+            } else {
+                SnapshotDataSource.EVENTS
+            }
+            sampleSnapshot(
+                date = date,
+                isFinal = !isToday,
+                foregroundMs = 10_000L + (22 - date.until(today).days) * 1_000L,
+                dataSource = source
+            )
+        }
+
+        val store = FakeSettingsStore(baseSettings(webhook(id = "wh-1", lastFinalizedDate = null)))
+        val usageSource = FakeUsageDataSource(
+            probeResult = RetentionProbeResult.Success(
+                earliestRetainedDate = earliest,
+                earliestEventDate = today.minusDays(5),
+                earliestDailyStatsDate = earliest
+            ),
+            snapshotsByDate = snapshots
+        )
+
+        val observedWatermarksBeforeEachPost = mutableListOf<String?>()
+        val observedActiveStates = mutableListOf<ActiveSyncState?>()
+        lateinit var coordinator: SyncCoordinator
+        val sender = FakeWebhookSender {
+            observedWatermarksBeforeEachPost.add(store.snapshot().webhooks.single().lastFinalizedDate)
+            observedActiveStates.add(coordinator.activeSyncState.value)
+            WebhookDeliveryResult.Success(httpCode = 200, durationMs = 20L)
+        }
+        var seq = 0
+        coordinator = SyncCoordinator(
+            settingsRepository = store,
+            usageStatsReader = usageSource,
+            webhookClient = sender,
+            json = json,
+            clockMs = { fixedNowMs },
+            idGenerator = { "batch-sync-${++seq}" },
+            androidSdk = 36,
+            appVersion = "1.0.0"
+        )
+
+        val outcome = coordinator.runSyncWebhook("wh-1", SyncTrigger.BACKFILL, zone)
+
+        assertEquals(1, outcome.succeededCount)
+        assertFalse(outcome.hasAnyFailure)
+        assertFalse(outcome.shouldRetry)
+        assertEquals(23, outcome.totalDaysDelivered)
+        assertEquals(4, outcome.totalBatchesCompleted)
+        assertEquals(4, outcome.totalBatches)
+
+        val result = outcome.results.single()
+        assertEquals(DeliveryOutcome.SUCCESS, result.outcome)
+        assertEquals(23, result.daysDelivered)
+        assertEquals(23, result.totalDays)
+        assertEquals(4, result.batchesCompleted)
+        assertEquals(4, result.totalBatches)
+        assertTrue(result.summary.contains("23"))
+        assertTrue(result.summary.contains("4 batches"))
+
+        // 4 POSTs with distinct syncIds/deliveryIds and chronological batch sizes [7, 7, 7, 2]
+        assertEquals(4, sender.posts.size)
+        assertEquals(listOf("batch-sync-1", "batch-sync-2", "batch-sync-3", "batch-sync-4"), sender.posts.map { it.deliveryId })
+        val postedDateBatches = sender.posts.map { post ->
+            val root = json.parseToJsonElement(post.jsonBody).jsonObject
+            assertEquals(post.deliveryId, root["syncId"]?.jsonPrimitive?.content)
+            root["days"]?.jsonArray!!.map { it.jsonObject["date"]?.jsonPrimitive?.content!! }
+        }
+        assertEquals(listOf(7, 7, 7, 2), postedDateBatches.map { it.size })
+        assertEquals(allDates.map { it.toString() }, postedDateBatches.flatten())
+
+        // Watermark progressed monotonically after each batch
+        assertEquals(
+            listOf(
+                null,
+                today.minusDays(16).toString(),
+                today.minusDays(9).toString(),
+                today.minusDays(2).toString()
+            ),
+            observedWatermarksBeforeEachPost
+        )
+        assertEquals(today.minusDays(1).toString(), store.snapshot().webhooks.single().lastFinalizedDate)
+        assertEquals(4, store.snapshot().deliveryLogs.size)
+
+        // ActiveSyncState tracked batch progress during multi-batch delivery
+        assertEquals(
+            listOf(
+                ActiveSyncState(SyncTrigger.BACKFILL, "wh-1", currentBatch = 1, totalBatches = 4, daysDelivered = 0, totalDays = 23),
+                ActiveSyncState(SyncTrigger.BACKFILL, "wh-1", currentBatch = 2, totalBatches = 4, daysDelivered = 7, totalDays = 23),
+                ActiveSyncState(SyncTrigger.BACKFILL, "wh-1", currentBatch = 3, totalBatches = 4, daysDelivered = 14, totalDays = 23),
+                ActiveSyncState(SyncTrigger.BACKFILL, "wh-1", currentBatch = 4, totalBatches = 4, daysDelivered = 21, totalDays = 23)
+            ),
+            observedActiveStates
+        )
+        assertNull(coordinator.activeSyncState.value)
+    }
+
+    @Test
+    fun `mid-backfill failure on batch 2 of 4 keeps batch 1 watermark, stops batches 3-4, and isolates other webhooks`() = runTest {
+        val earliest = today.minusDays(22)
+        val allDates = (22L downTo 0L).map { today.minusDays(it) }
+        val snapshots = allDates.associateWith { date ->
+            sampleSnapshot(date = date, isFinal = date.isBefore(today), foregroundMs = 15_000L)
+        }
+
+        // Hook A needs 23 days (4 batches: 7, 7, 7, 2) and fails on batch 2
+        val hookA = webhook(
+            id = "wh-a",
+            name = "Hook A",
+            url = "https://a.example.com/hook",
+            lastFinalizedDate = today.minusDays(23).toString()
+        )
+        // Hook B needs 10 days (2 batches: 7, 3) and succeeds completely
+        val hookB = webhook(
+            id = "wh-b",
+            name = "Hook B",
+            url = "https://b.example.com/hook",
+            lastFinalizedDate = today.minusDays(10).toString()
+        )
+
+        val store = FakeSettingsStore(baseSettings(hookA, hookB))
+        val usageSource = FakeUsageDataSource(
+            probeResult = RetentionProbeResult.Success(earliest),
+            snapshotsByDate = snapshots
+        )
+
+        var hookAPostCount = 0
+        val sender = FakeWebhookSender { post ->
+            if (post.url == hookA.url) {
+                hookAPostCount++
+                if (hookAPostCount == 2) {
+                    WebhookDeliveryResult.RetryableFailure(
+                        httpCode = 500,
+                        durationMs = 30L,
+                        summary = "Server returned HTTP 500."
+                    )
+                } else {
+                    WebhookDeliveryResult.Success(httpCode = 200, durationMs = 20L)
+                }
+            } else {
+                WebhookDeliveryResult.Success(httpCode = 200, durationMs = 15L)
+            }
+        }
+
+        var seq = 0
+        val coordinator = SyncCoordinator(
+            settingsRepository = store,
+            usageStatsReader = usageSource,
+            webhookClient = sender,
+            json = json,
+            clockMs = { fixedNowMs },
+            idGenerator = { "iso-${++seq}" },
+            androidSdk = 36,
+            appVersion = "1.0.0"
+        )
+
+        val outcome = coordinator.runSyncAll(SyncTrigger.MANUAL, zone)
+
+        assertEquals(1, outcome.succeededCount)
+        assertEquals(1, outcome.failedCount)
+        assertTrue(outcome.hasAnyFailure)
+        assertTrue(outcome.shouldRetry)
+
+        // Hook A sent only batches 1 and 2 (stopped before 3 & 4); Hook B still sent both of its batches
+        assertEquals(2, sender.posts.count { it.url == hookA.url })
+        assertEquals(2, sender.posts.count { it.url == hookB.url })
+
+        val resultA = outcome.results.first { it.webhookId == "wh-a" }
+        assertEquals(DeliveryOutcome.RETRYABLE_FAILURE, resultA.outcome)
+        assertTrue(resultA.shouldRetry)
+        assertEquals(7, resultA.daysDelivered)
+        assertEquals(23, resultA.totalDays)
+        assertEquals(1, resultA.batchesCompleted)
+        assertEquals(4, resultA.totalBatches)
+        assertTrue(resultA.summary.contains("7/23"))
+        assertTrue(resultA.summary.contains("batch 2/4"))
+
+        val resultB = outcome.results.first { it.webhookId == "wh-b" }
+        assertEquals(DeliveryOutcome.SUCCESS, resultB.outcome)
+        assertEquals(10, resultB.daysDelivered)
+        assertEquals(2, resultB.batchesCompleted)
+
+        // Hook A kept batch 1's committed watermark; Hook B advanced all the way to yesterday
+        val updated = store.snapshot()
+        assertEquals(today.minusDays(16).toString(), updated.webhooks.first { it.id == "wh-a" }.lastFinalizedDate)
+        assertEquals(today.minusDays(1).toString(), updated.webhooks.first { it.id == "wh-b" }.lastFinalizedDate)
+    }
+
+    @Test
+    fun `AUTO and MANUAL catch-up recovers 15-day-old watermark beyond 7 days while null watermark sends today only`() = runTest {
+        val earliest = today.minusDays(30)
+        val allDates = (15L downTo 0L).map { today.minusDays(it) }
+        val snapshots = allDates.associateWith { date ->
+            sampleSnapshot(date = date, isFinal = date.isBefore(today), foregroundMs = 12_000L)
+        }
+
+        for (trigger in listOf(SyncTrigger.AUTO, SyncTrigger.MANUAL)) {
+            val staleHook = webhook(
+                id = "wh-stale",
+                name = "Stale Hook",
+                url = "https://stale.example.com/hook",
+                lastFinalizedDate = today.minusDays(15).toString() // needs 14 past days + today = 15 days (3 batches: 7, 7, 1)
+            )
+            val freshHook = webhook(
+                id = "wh-fresh",
+                name = "Fresh Hook",
+                url = "https://fresh.example.com/hook",
+                lastFinalizedDate = null // first-run invariant: today only
+            )
+
+            val store = FakeSettingsStore(baseSettings(staleHook, freshHook))
+            val usageSource = FakeUsageDataSource(
+                probeResult = RetentionProbeResult.Success(earliest),
+                snapshotsByDate = snapshots
+            )
+            val sender = FakeWebhookSender()
+            var seq = 0
+            val coordinator = SyncCoordinator(
+                settingsRepository = store,
+                usageStatsReader = usageSource,
+                webhookClient = sender,
+                json = json,
+                clockMs = { fixedNowMs },
+                idGenerator = { "catchup-${++seq}" },
+                androidSdk = 36,
+                appVersion = "1.0.0"
+            )
+
+            val outcome = coordinator.runSyncAll(trigger, zone)
+            assertEquals(2, outcome.succeededCount)
+            assertFalse(outcome.hasAnyFailure)
+
+            val stalePosts = sender.posts.filter { it.url == staleHook.url }
+            val freshPosts = sender.posts.filter { it.url == freshHook.url }
+
+            assertEquals(3, stalePosts.size)
+            val staleSentDates = stalePosts.flatMap { post ->
+                json.parseToJsonElement(post.jsonBody).jsonObject["days"]?.jsonArray!!
+                    .map { it.jsonObject["date"]?.jsonPrimitive?.content!! }
+            }
+            val expectedStaleDates = (14L downTo 0L).map { today.minusDays(it).toString() }
+            assertEquals(expectedStaleDates, staleSentDates)
+
+            assertEquals(1, freshPosts.size)
+            val freshSentDates = json.parseToJsonElement(freshPosts.single().jsonBody)
+                .jsonObject["days"]?.jsonArray!!
+                .map { it.jsonObject["date"]?.jsonPrimitive?.content!! }
+            assertEquals(listOf(today.toString()), freshSentDates)
+
+            assertEquals(today.minusDays(1).toString(), store.snapshot().webhooks.first { it.id == "wh-stale" }.lastFinalizedDate)
+            assertEquals(today.minusDays(1).toString(), store.snapshot().webhooks.first { it.id == "wh-fresh" }.lastFinalizedDate)
+        }
+    }
+
+    @Test
+    fun `wire payload serializes dataSource as events and daily_stats while keeping schemaVersion 1`() = runTest {
+        val dMinus10 = today.minusDays(10)
+        val dMinus1 = today.minusDays(1)
+
+        val store = FakeSettingsStore(baseSettings(webhook(id = "wh-1")))
+        val usageSource = FakeUsageDataSource(
+            probeResult = RetentionProbeResult.Success(
+                earliestRetainedDate = dMinus10,
+                earliestEventDate = dMinus1,
+                earliestDailyStatsDate = dMinus10
+            ),
+            snapshotsByDate = mapOf(
+                dMinus10 to sampleSnapshot(dMinus10, isFinal = true, foregroundMs = 20_000L, dataSource = SnapshotDataSource.DAILY_STATS),
+                dMinus1 to sampleSnapshot(dMinus1, isFinal = true, foregroundMs = 30_000L, dataSource = SnapshotDataSource.EVENTS),
+                today to sampleSnapshot(today, isFinal = false, foregroundMs = 5_000L, dataSource = SnapshotDataSource.EVENTS)
+            ) + (9L downTo 2L).associate { offset ->
+                val d = today.minusDays(offset)
+                d to emptySnapshot(d, isFinal = true)
+            }
+        )
+        val sender = FakeWebhookSender()
+        val coordinator = SyncCoordinator(
+            settingsRepository = store,
+            usageStatsReader = usageSource,
+            webhookClient = sender,
+            json = json,
+            clockMs = { fixedNowMs },
+            idGenerator = { "ds-sync-1" },
+            androidSdk = 36,
+            appVersion = "1.0.0"
+        )
+
+        val outcome = coordinator.runSyncWebhook("wh-1", SyncTrigger.BACKFILL, zone)
+        assertEquals(1, outcome.succeededCount)
+        assertEquals(1, sender.posts.size)
+
+        val payloadObj = json.parseToJsonElement(sender.posts.single().jsonBody).jsonObject
+        assertEquals("1", payloadObj["schemaVersion"]?.jsonPrimitive?.content)
+
+        val days = payloadObj["days"]?.jsonArray!!
+        assertEquals(3, days.size)
+        assertEquals(dMinus10.toString(), days[0].jsonObject["date"]?.jsonPrimitive?.content)
+        assertEquals("daily_stats", days[0].jsonObject["dataSource"]?.jsonPrimitive?.content)
+        assertEquals(dMinus1.toString(), days[1].jsonObject["date"]?.jsonPrimitive?.content)
+        assertEquals("events", days[1].jsonObject["dataSource"]?.jsonPrimitive?.content)
+        assertEquals(today.toString(), days[2].jsonObject["date"]?.jsonPrimitive?.content)
+        assertEquals("events", days[2].jsonObject["dataSource"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `prefetchedProbe skips redundant probeEarliestRetainedDate call and forwards earliestEventDate`() = runTest {
+        val earliestDaily = today.minusDays(14)
+        val earliestEvent = today.minusDays(4)
+        val allDates = (14L downTo 0L).map { today.minusDays(it) }
+        val snapshots = allDates.associateWith { date ->
+            val source = if (date.isBefore(earliestEvent)) {
+                SnapshotDataSource.DAILY_STATS
+            } else {
+                SnapshotDataSource.EVENTS
+            }
+            sampleSnapshot(date = date, isFinal = date.isBefore(today), foregroundMs = 15_000L, dataSource = source)
+        }
+
+        val store = FakeSettingsStore(baseSettings(webhook(id = "wh-1")))
+        val usageSource = FakeUsageDataSource(
+            probeResult = RetentionProbeResult.Error("Should not be called when prefetchedProbe is supplied"),
+            snapshotsByDate = snapshots
+        )
+        val sender = FakeWebhookSender()
+        var seq = 0
+        val coordinator = SyncCoordinator(
+            settingsRepository = store,
+            usageStatsReader = usageSource,
+            webhookClient = sender,
+            json = json,
+            clockMs = { fixedNowMs },
+            idGenerator = { "prefetch-${++seq}" },
+            androidSdk = 36,
+            appVersion = "1.0.0"
+        )
+
+        val prefetched = RetentionProbeResult.Success(
+            earliestRetainedDate = earliestDaily,
+            earliestEventDate = earliestEvent,
+            earliestDailyStatsDate = earliestDaily
+        )
+        val outcome = coordinator.runSyncWebhook(
+            webhookId = "wh-1",
+            trigger = SyncTrigger.BACKFILL,
+            zoneId = zone,
+            prefetchedProbe = prefetched
+        )
+
+        assertEquals(1, outcome.succeededCount)
+        assertEquals(0, usageSource.probeCalls)
+        assertEquals(1, usageSource.readCalls)
+        assertEquals(listOf(earliestEvent), usageSource.requestedEarliestEventDates)
+        assertEquals(listOf(allDates), usageSource.requestedDateBatches)
+    }
+
     private fun emptySnapshot(date: LocalDate, isFinal: Boolean): DailyUsageSnapshot {
         val start = date.atStartOfDay(zone).toInstant().toEpochMilli()
         val end = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
@@ -763,7 +1129,12 @@ class SyncCoordinatorTest {
         )
     }
 
-    private fun sampleSnapshot(date: LocalDate, isFinal: Boolean, foregroundMs: Long): DailyUsageSnapshot {
+    private fun sampleSnapshot(
+        date: LocalDate,
+        isFinal: Boolean,
+        foregroundMs: Long,
+        dataSource: SnapshotDataSource = SnapshotDataSource.EVENTS
+    ): DailyUsageSnapshot {
         val start = date.atStartOfDay(zone).toInstant().toEpochMilli()
         val end = minOf(date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli(), fixedNowMs)
         return DailyUsageSnapshot(
@@ -772,21 +1143,22 @@ class SyncCoordinatorTest {
             windowStartMs = start,
             windowEndMs = end,
             isFinal = isFinal,
-            totalScreenOnMs = foregroundMs + 2_000L,
+            totalScreenOnMs = if (dataSource == SnapshotDataSource.DAILY_STATS) 0L else foregroundMs + 2_000L,
             totalAppForegroundMs = foregroundMs,
-            screenOnCount = 1,
-            unlockCount = 1,
+            screenOnCount = if (dataSource == SnapshotDataSource.DAILY_STATS) 0 else 1,
+            unlockCount = if (dataSource == SnapshotDataSource.DAILY_STATS) 0 else 1,
             hadObservedData = true,
             apps = listOf(
                 AppUsageSummary(
                     packageName = "com.app.sample",
                     appName = "Sample",
                     foregroundMs = foregroundMs,
-                    launchCount = 1,
+                    launchCount = if (dataSource == SnapshotDataSource.DAILY_STATS) 0 else 1,
                     lastUsedMs = end,
                     isLaunchable = true
                 )
-            )
+            ),
+            dataSource = dataSource
         )
     }
 }

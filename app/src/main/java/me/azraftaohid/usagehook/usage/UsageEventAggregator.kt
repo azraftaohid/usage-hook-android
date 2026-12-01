@@ -8,7 +8,7 @@ object UsageEventAggregator {
 
     const val MIN_FOREGROUND_NOISE_MS = 1_000L
 
-    private val ALWAYS_EXCLUDED_PACKAGES = setOf(
+    internal val ALWAYS_EXCLUDED_PACKAGES = setOf(
         "android",
         "com.android.systemui"
     )

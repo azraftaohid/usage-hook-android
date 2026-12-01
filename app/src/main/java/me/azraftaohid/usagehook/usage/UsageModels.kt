@@ -49,6 +49,20 @@ data class AppUsageSummary(
 )
 
 @Serializable
+enum class SnapshotDataSource {
+    EVENTS,
+    DAILY_STATS
+}
+
+data class RawDailyUsageStat(
+    val packageName: String,
+    val bucketStartMs: Long,
+    val bucketEndMs: Long,
+    val totalTimeInForegroundMs: Long,
+    val lastTimeUsedMs: Long
+)
+
+@Serializable
 data class DailyUsageSnapshot(
     val date: String,
     val timezone: String,
@@ -60,5 +74,6 @@ data class DailyUsageSnapshot(
     val screenOnCount: Int,
     val unlockCount: Int,
     val hadObservedData: Boolean,
-    val apps: List<AppUsageSummary>
+    val apps: List<AppUsageSummary>,
+    val dataSource: SnapshotDataSource = SnapshotDataSource.EVENTS
 )

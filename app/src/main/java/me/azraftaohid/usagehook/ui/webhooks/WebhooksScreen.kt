@@ -66,6 +66,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.azraftaohid.usagehook.R
 import me.azraftaohid.usagehook.data.DeliveryOutcome
 import me.azraftaohid.usagehook.data.SyncTrigger
+import me.azraftaohid.usagehook.sync.ActiveSyncState
+import me.azraftaohid.usagehook.ui.formatDateRange
 import me.azraftaohid.usagehook.ui.formatRelativeTime
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -79,7 +81,6 @@ fun WebhooksScreen(
     var isEditorOpen by rememberSaveable { mutableStateOf(false) }
     var editingWebhookId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingBackfillId by rememberSaveable { mutableStateOf<String?>(null) }
 
     LifecycleResumeEffect(Unit) {
         viewModel.refreshPermission()
@@ -92,7 +93,15 @@ fun WebhooksScreen(
     val pendingDeleteWebhook = pendingDeleteId?.let { id ->
         uiState.webhooks.firstOrNull { it.id == id }
     }
-    val pendingBackfillWebhook = pendingBackfillId?.let { id ->
+    val backfillWebhookId = when (val probe = uiState.backfillProbeState) {
+        BackfillProbeUiState.Idle -> null
+        is BackfillProbeUiState.Loading -> probe.webhookId
+        is BackfillProbeUiState.Ready -> probe.webhookId
+        is BackfillProbeUiState.UserLocked -> probe.webhookId
+        is BackfillProbeUiState.PermissionMissing -> probe.webhookId
+        is BackfillProbeUiState.Error -> probe.webhookId
+    }
+    val pendingBackfillWebhook = backfillWebhookId?.let { id ->
         uiState.webhooks.firstOrNull { it.id == id }
     }
 
@@ -209,8 +218,8 @@ fun WebhooksScreen(
                             hasUsagePermission = uiState.hasUsagePermission,
                             isAnySyncActive = uiState.isAnySyncActive,
                             isSyncingThisWebhook = isSyncingThisWebhook,
-                            activeTrigger = if (isSyncingThisWebhook) {
-                                uiState.activeSyncState?.trigger
+                            activeSyncState = if (isSyncingThisWebhook) {
+                                uiState.activeSyncState
                             } else {
                                 null
                             },
@@ -219,7 +228,7 @@ fun WebhooksScreen(
                             },
                             onSyncNow = { viewModel.syncWebhookNow(item.endpoint.id) },
                             onTest = { viewModel.testWebhook(item.endpoint.id) },
-                            onBackfill = { pendingBackfillId = item.endpoint.id },
+                            onBackfill = { viewModel.prepareBackfill(item.endpoint.id) },
                             onEdit = {
                                 editingWebhookId = item.endpoint.id
                                 isEditorOpen = true
@@ -251,29 +260,121 @@ fun WebhooksScreen(
         )
     }
 
-    if (pendingBackfillWebhook != null) {
+    if (pendingBackfillWebhook != null && uiState.backfillProbeState !is BackfillProbeUiState.Idle) {
+        val probeState = uiState.backfillProbeState
         AlertDialog(
-            onDismissRequest = { pendingBackfillId = null },
+            onDismissRequest = { viewModel.dismissBackfillPrompt() },
             title = {
                 Text(stringResource(R.string.webhook_backfill_title, pendingBackfillWebhook.name))
             },
             text = {
-                Text(stringResource(R.string.webhook_backfill_body, pendingBackfillWebhook.name))
+                when (probeState) {
+                    is BackfillProbeUiState.Loading -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.testTag("backfill_probe_loading")
+                        ) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.webhook_backfill_checking),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+
+                    is BackfillProbeUiState.Ready -> {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.testTag("backfill_probe_ready")
+                        ) {
+                            val summaryText = if (
+                                probeState.pastDaysCount > 0 &&
+                                probeState.earliestRetainedDate != null &&
+                                probeState.rangeEndDate != null
+                            ) {
+                                pluralStringResource(
+                                    R.plurals.webhook_backfill_ready_past_days,
+                                    probeState.pastDaysCount,
+                                    probeState.pastDaysCount,
+                                    formatDateRange(
+                                        start = probeState.earliestRetainedDate,
+                                        end = probeState.rangeEndDate
+                                    ),
+                                    pendingBackfillWebhook.name
+                                )
+                            } else {
+                                stringResource(
+                                    R.string.webhook_backfill_ready_today_only,
+                                    pendingBackfillWebhook.name
+                                )
+                            }
+                            Text(
+                                text = summaryText,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+
+                            if (probeState.summaryOnlyDaysCount > 0) {
+                                Text(
+                                    text = pluralStringResource(
+                                        R.plurals.webhook_backfill_summary_fallback_note,
+                                        probeState.summaryOnlyDaysCount,
+                                        probeState.summaryOnlyDaysCount
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            Text(
+                                text = stringResource(R.string.webhook_backfill_retention_helper),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    is BackfillProbeUiState.UserLocked -> {
+                        Text(
+                            text = stringResource(R.string.webhook_backfill_user_locked),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+
+                    is BackfillProbeUiState.PermissionMissing -> {
+                        Text(
+                            text = stringResource(R.string.webhook_backfill_permission_missing),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+
+                    is BackfillProbeUiState.Error -> {
+                        Text(
+                            text = probeState.message.ifBlank {
+                                stringResource(R.string.webhook_backfill_error_generic)
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+
+                    BackfillProbeUiState.Idle -> Unit
+                }
             },
             confirmButton = {
                 Button(
-                    onClick = {
-                        val targetId = pendingBackfillWebhook.id
-                        pendingBackfillId = null
-                        viewModel.backfillWebhook(targetId)
-                    },
+                    onClick = { viewModel.backfillWebhook(pendingBackfillWebhook.id) },
+                    enabled = probeState is BackfillProbeUiState.Ready && !uiState.isAnySyncActive,
                     modifier = Modifier.testTag("confirm_backfill_button")
                 ) {
                     Text(stringResource(R.string.action_backfill))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingBackfillId = null }) {
+                TextButton(onClick = { viewModel.dismissBackfillPrompt() }) {
                     Text(stringResource(R.string.action_cancel))
                 }
             }
@@ -466,7 +567,7 @@ private fun WebhookCard(
     hasUsagePermission: Boolean,
     isAnySyncActive: Boolean,
     isSyncingThisWebhook: Boolean,
-    activeTrigger: SyncTrigger?,
+    activeSyncState: ActiveSyncState?,
     onToggleEnabled: (Boolean) -> Unit,
     onSyncNow: () -> Unit,
     onTest: () -> Unit,
@@ -475,6 +576,7 @@ private fun WebhookCard(
     onDelete: () -> Unit
 ) {
     val endpoint = item.endpoint
+    val activeTrigger = activeSyncState?.trigger
 
     OutlinedCard(
         shape = MaterialTheme.shapes.medium,
@@ -658,7 +760,22 @@ private fun WebhookCard(
                         )
                     }
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(R.string.action_backfill))
+                    val backfillLabel = if (
+                        isSyncingThisWebhook &&
+                        activeTrigger == SyncTrigger.BACKFILL &&
+                        activeSyncState.currentBatch != null &&
+                        activeSyncState.totalBatches != null &&
+                        activeSyncState.totalBatches > 1
+                    ) {
+                        stringResource(
+                            R.string.action_backfilling_batch,
+                            activeSyncState.currentBatch,
+                            activeSyncState.totalBatches
+                        )
+                    } else {
+                        stringResource(R.string.action_backfill)
+                    }
+                    Text(backfillLabel)
                 }
 
                 Spacer(modifier = Modifier.weight(1f))

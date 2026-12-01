@@ -769,7 +769,8 @@ class UsageEventAggregatorTest {
             override fun readSnapshotsForDates(
                 dates: List<LocalDate>,
                 zoneId: ZoneId,
-                nowMs: Long
+                nowMs: Long,
+                earliestEventDate: LocalDate?
             ): UsageReadResult {
                 readCalls++
                 requestedDates = dates

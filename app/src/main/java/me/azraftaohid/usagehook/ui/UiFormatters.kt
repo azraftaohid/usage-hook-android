@@ -98,3 +98,19 @@ internal fun formatTargetDatesSummary(targetDates: List<String>): String? {
         "${sorted.first()} → ${sorted.last()}"
     }
 }
+
+internal fun formatDateRange(
+    start: LocalDate,
+    end: LocalDate,
+    locale: Locale = Locale.getDefault(),
+    referenceYear: Int = LocalDate.now().year
+): String {
+    val includeYear = start.year != end.year || end.year != referenceYear
+    val pattern = if (includeYear) "MMM d, yyyy" else "MMM d"
+    val formatter = DateTimeFormatter.ofPattern(pattern, locale)
+    return if (start == end) {
+        start.format(formatter)
+    } else {
+        "${start.format(formatter)} – ${end.format(formatter)}"
+    }
+}
