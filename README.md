@@ -11,6 +11,12 @@ Minimal, client-only native Android app (`me.azraftaohid.usagehook`) that reads 
   - **Settings:** Global periodic WorkManager sync schedule (interval and unmetered/Wi-Fi constraint), device label, permission shortcuts, fixed system-app exclusions info, and data maintenance actions.
 - **Privacy & Security:** Webhook URLs and custom headers are encrypted as a single JSON blob using Android Keystore (`AES/GCM/NoPadding`), excluded from cloud backup and D2D transfers, and scrubbed from all error snippets and logs.
 
+## Webhook Specification
+
+Server-side webhook receiver documentation and machine-readable JSON Schema:
+- [Webhook Request Specification](docs/webhook-spec.md)
+- [Webhook Payload JSON Schema (Draft 2020-12)](docs/webhook-payload.schema.json)
+
 ## Verification
 
 ```bash
