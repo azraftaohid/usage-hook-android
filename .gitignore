@@ -46,3 +46,6 @@ replay_pid*
 Thumbs.db
 Desktop.ini
 *~
+
+# Release binaries
+app/release/
