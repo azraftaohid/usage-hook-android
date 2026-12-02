@@ -46,6 +46,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -74,13 +75,25 @@ import me.azraftaohid.usagehook.ui.formatRelativeTime
 @Composable
 fun WebhooksScreen(
     viewModel: WebhooksViewModel,
-    snackbarHostState: SnackbarHostState
+    snackbarHostState: SnackbarHostState,
+    openAddEditorOnEntry: Boolean = false,
+    onAddEditorRequestConsumed: () -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     var isEditorOpen by rememberSaveable { mutableStateOf(false) }
     var editingWebhookId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(openAddEditorOnEntry) {
+        if (openAddEditorOnEntry) {
+            if (!uiState.credentialsCorrupted) {
+                editingWebhookId = null
+                isEditorOpen = true
+            }
+            onAddEditorRequestConsumed()
+        }
+    }
 
     LifecycleResumeEffect(Unit) {
         viewModel.refreshPermission()

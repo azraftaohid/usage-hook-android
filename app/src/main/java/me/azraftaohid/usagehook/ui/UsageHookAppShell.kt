@@ -36,6 +36,7 @@ fun UsageHookAppShell(
     container: AppContainer
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(AppTab.HOME) }
+    var pendingOpenAddWebhook by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val appContext = LocalContext.current.applicationContext
 
@@ -98,7 +99,12 @@ fun UsageHookAppShell(
             AppTab.entries.forEach { tab ->
                 NavigationSuiteItem(
                     selected = selectedTab == tab,
-                    onClick = { selectedTab = tab },
+                    onClick = {
+                        if (tab != AppTab.WEBHOOKS) {
+                            pendingOpenAddWebhook = false
+                        }
+                        selectedTab = tab
+                    },
                     icon = {
                         Icon(
                             painter = painterResource(tab.iconRes),
@@ -124,11 +130,17 @@ fun UsageHookAppShell(
             AppTab.HOME -> HomeScreen(
                 viewModel = homeViewModel,
                 snackbarHostState = snackbarHostState,
-                onSelectTab = onSelectTab
+                onSelectTab = onSelectTab,
+                onAddWebhook = {
+                    pendingOpenAddWebhook = true
+                    selectedTab = AppTab.WEBHOOKS
+                }
             )
             AppTab.WEBHOOKS -> WebhooksScreen(
                 viewModel = webhooksViewModel,
-                snackbarHostState = snackbarHostState
+                snackbarHostState = snackbarHostState,
+                openAddEditorOnEntry = pendingOpenAddWebhook,
+                onAddEditorRequestConsumed = { pendingOpenAddWebhook = false }
             )
             AppTab.LOGS -> LogsScreen(
                 viewModel = logsViewModel,

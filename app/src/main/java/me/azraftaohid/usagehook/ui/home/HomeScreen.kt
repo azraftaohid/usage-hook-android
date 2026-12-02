@@ -1,8 +1,10 @@
 package me.azraftaohid.usagehook.ui.home
 
 import android.os.Build
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,13 +20,13 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -50,6 +52,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -57,6 +60,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -81,7 +85,8 @@ private const val DEFAULT_VISIBLE_TOP_APPS = 8
 fun HomeScreen(
     viewModel: HomeViewModel,
     snackbarHostState: SnackbarHostState,
-    onSelectTab: (AppTab) -> Unit
+    onSelectTab: (AppTab) -> Unit,
+    onAddWebhook: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -143,7 +148,8 @@ fun HomeScreen(
                     QuickActionsAndScheduleCard(
                         uiState = uiState,
                         onSyncAllNow = { viewModel.syncAllNow() },
-                        onSelectTab = onSelectTab
+                        onSelectTab = onSelectTab,
+                        onAddWebhook = onAddWebhook
                     )
                 }
             }
@@ -274,12 +280,12 @@ private fun UsagePermissionBanner(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QuickActionsAndScheduleCard(
     uiState: HomeUiState,
     onSyncAllNow: () -> Unit,
-    onSelectTab: (AppTab) -> Unit
+    onSelectTab: (AppTab) -> Unit,
+    onAddWebhook: () -> Unit
 ) {
     HomeCardContainer(
         title = stringResource(R.string.home_sync_card_title),
@@ -313,181 +319,237 @@ private fun QuickActionsAndScheduleCard(
         },
         modifier = Modifier.testTag("home_quick_actions_card")
     ) {
-        Button(
-            onClick = onSyncAllNow,
-            enabled = uiState.canSyncAll,
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("home_sync_all_button")
-        ) {
-            if (uiState.isAnySyncActive) {
-                CircularProgressIndicator(
-                    strokeWidth = 2.dp,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(stringResource(R.string.action_syncing))
-            } else {
-                Icon(
-                    painter = painterResource(R.drawable.ic_sync),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(stringResource(R.string.action_sync_all_now))
-            }
+        val webhooksPrimary = if (uiState.totalWebhooksCount == 0) {
+            stringResource(R.string.webhooks_empty_title)
+        } else {
+            pluralStringResource(
+                R.plurals.home_sync_webhooks_active,
+                uiState.totalWebhooksCount,
+                uiState.enabledWebhooksCount,
+                uiState.totalWebhooksCount
+            )
         }
-
-        val disabledHint = when {
-            uiState.credentialsCorrupted -> stringResource(R.string.home_sync_hint_corrupted)
-            !uiState.hasUsagePermission -> stringResource(R.string.home_sync_hint_permission)
-            uiState.totalWebhooksCount == 0 -> stringResource(R.string.home_sync_hint_no_webhooks)
+        val webhooksSecondary = when {
+            uiState.credentialsCorrupted -> stringResource(
+                R.string.home_sync_webhooks_corrupted_subtitle
+            )
+            uiState.totalWebhooksCount == 0 -> stringResource(
+                R.string.home_sync_webhooks_empty_subtitle
+            )
             uiState.enabledWebhooksCount == 0 -> stringResource(
-                R.string.home_sync_hint_no_enabled_webhooks
+                R.string.home_sync_webhooks_paused_subtitle
             )
-            else -> null
-        }
-
-        if (disabledHint != null) {
-            Text(
-                text = disabledHint,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (uiState.credentialsCorrupted) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                }
-            )
-        }
-
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            AssistChip(
-                onClick = { onSelectTab(AppTab.WEBHOOKS) },
-                leadingIcon = {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_webhook),
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                },
-                label = {
-                    Text(
-                        stringResource(
-                            R.string.home_quick_webhooks_count,
-                            uiState.enabledWebhooksCount,
-                            uiState.totalWebhooksCount
-                        )
-                    )
-                },
-                modifier = Modifier.testTag("home_quick_webhooks_chip")
-            )
-
-            AssistChip(
-                onClick = { onSelectTab(AppTab.LOGS) },
-                leadingIcon = {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_logs),
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                },
-                label = {
-                    Text(
-                        if (uiState.totalLogsCount > 0) {
-                            stringResource(R.string.home_quick_logs_count, uiState.totalLogsCount)
-                        } else {
-                            stringResource(R.string.home_quick_logs)
-                        }
-                    )
-                },
-                modifier = Modifier.testTag("home_quick_logs_chip")
-            )
-
-            AssistChip(
-                onClick = { onSelectTab(AppTab.SETTINGS) },
-                leadingIcon = {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_schedule),
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                },
-                label = { Text(stringResource(R.string.home_quick_schedule)) },
-                modifier = Modifier.testTag("home_quick_schedule_chip")
-            )
-        }
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            val networkLabel = stringResource(
-                if (uiState.wifiOnly) {
-                    R.string.home_network_wifi_only
-                } else {
-                    R.string.home_network_any
-                }
-            )
-
-            val scheduleLine = when {
-                !uiState.autoSyncEnabled -> stringResource(R.string.status_next_paused)
-                uiState.nextScheduledAtMs != null -> buildString {
-                    append(
-                        stringResource(
-                            R.string.status_next_scheduled,
-                            formatNextScheduleTime(uiState.nextScheduledAtMs)
-                        )
-                    )
-                    append(" · ")
-                    append(networkLabel)
-                }
-                else -> buildString {
-                    append(stringResource(R.string.status_next_pending))
-                    append(" · ")
-                    append(networkLabel)
-                }
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_schedule),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp)
-                )
-                Text(
-                    text = scheduleLine,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            val lastSyncText = uiState.latestSyncAtMs?.let { ts ->
+            else -> uiState.latestSyncAtMs?.let { ts ->
                 stringResource(R.string.home_last_sync_format, formatRelativeTime(ts))
             } ?: stringResource(R.string.home_last_sync_never)
+        }
+        val webhooksIconTint = if (!uiState.credentialsCorrupted && uiState.enabledWebhooksCount > 0) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_history),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp)
+        val networkLabel = stringResource(
+            if (uiState.wifiOnly) {
+                R.string.home_network_wifi_only
+            } else {
+                R.string.home_network_any
+            }
+        )
+        val schedulePrimary = if (uiState.autoSyncEnabled) {
+            stringResource(
+                R.string.home_sync_schedule_active,
+                uiState.syncInterval.label,
+                networkLabel
+            )
+        } else {
+            stringResource(R.string.home_sync_schedule_paused)
+        }
+        val scheduleSecondary = when {
+            uiState.autoSyncEnabled && uiState.nextScheduledAtMs != null -> stringResource(
+                R.string.home_sync_next_run_format,
+                formatNextScheduleTime(uiState.nextScheduledAtMs)
+            )
+            uiState.autoSyncEnabled -> stringResource(R.string.home_sync_next_run_pending)
+            else -> stringResource(R.string.home_sync_schedule_paused_subtitle)
+        }
+        val scheduleIconTint = if (uiState.autoSyncEnabled) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        }
+
+        val isEmptyWebhooks = !uiState.credentialsCorrupted && uiState.totalWebhooksCount == 0
+
+        Surface(
+            shape = MaterialTheme.shapes.small,
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(MaterialTheme.shapes.small)
+        ) {
+            Column {
+                SyncOverviewStatusRow(
+                    iconRes = R.drawable.ic_webhook,
+                    iconTint = webhooksIconTint,
+                    primaryText = webhooksPrimary,
+                    secondaryText = webhooksSecondary,
+                    secondaryColor = if (uiState.credentialsCorrupted) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    onClick = {
+                        if (isEmptyWebhooks) {
+                            onAddWebhook()
+                        } else {
+                            onSelectTab(AppTab.WEBHOOKS)
+                        }
+                    },
+                    modifier = Modifier.testTag("home_sync_webhooks_row")
                 )
-                Text(
-                    text = lastSyncText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                )
+
+                SyncOverviewStatusRow(
+                    iconRes = R.drawable.ic_schedule,
+                    iconTint = scheduleIconTint,
+                    primaryText = schedulePrimary,
+                    secondaryText = scheduleSecondary,
+                    onClick = { onSelectTab(AppTab.SETTINGS) },
+                    modifier = Modifier.testTag("home_sync_schedule_row")
                 )
             }
         }
+
+        if (isEmptyWebhooks) {
+            Button(
+                onClick = onAddWebhook,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("home_add_webhook_button")
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_add),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(stringResource(R.string.webhooks_add_button))
+            }
+        } else {
+            Button(
+                onClick = onSyncAllNow,
+                enabled = uiState.canSyncAll,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("home_sync_all_button")
+            ) {
+                if (uiState.isAnySyncActive) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(stringResource(R.string.action_syncing))
+                } else {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_sync),
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        if (uiState.enabledWebhooksCount > 0) {
+                            stringResource(
+                                R.string.action_sync_all_now_count,
+                                uiState.enabledWebhooksCount
+                            )
+                        } else {
+                            stringResource(R.string.action_sync_all_now)
+                        }
+                    )
+                }
+            }
+
+            val disabledHint = when {
+                uiState.credentialsCorrupted -> stringResource(R.string.home_sync_hint_corrupted)
+                !uiState.hasUsagePermission -> stringResource(R.string.home_sync_hint_permission)
+                uiState.enabledWebhooksCount == 0 -> stringResource(
+                    R.string.home_sync_hint_no_enabled_webhooks
+                )
+                else -> null
+            }
+
+            if (disabledHint != null) {
+                Text(
+                    text = disabledHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (uiState.credentialsCorrupted) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SyncOverviewStatusRow(
+    @DrawableRes iconRes: Int,
+    iconTint: Color,
+    primaryText: String,
+    secondaryText: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    secondaryColor: Color = MaterialTheme.colorScheme.onSurfaceVariant
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+    ) {
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(18.dp)
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = primaryText,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = secondaryText,
+                style = MaterialTheme.typography.bodySmall,
+                color = secondaryColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Icon(
+            painter = painterResource(R.drawable.ic_chevron_right),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp)
+        )
     }
 }
 
