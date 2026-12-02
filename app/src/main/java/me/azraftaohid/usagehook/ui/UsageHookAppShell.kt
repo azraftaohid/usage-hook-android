@@ -1,5 +1,6 @@
 package me.azraftaohid.usagehook.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
@@ -37,6 +38,11 @@ fun UsageHookAppShell(
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(AppTab.HOME) }
     var pendingOpenAddWebhook by rememberSaveable { mutableStateOf(false) }
+    val backDestination = backDestinationForTab(selectedTab)
+    BackHandler(enabled = backDestination != null) {
+        pendingOpenAddWebhook = false
+        selectedTab = backDestination ?: AppTab.HOME
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     val appContext = LocalContext.current.applicationContext
 
@@ -154,4 +160,8 @@ fun UsageHookAppShell(
             )
         }
     }
+}
+
+internal fun backDestinationForTab(currentTab: AppTab): AppTab? {
+    return if (currentTab == AppTab.HOME) null else AppTab.HOME
 }
