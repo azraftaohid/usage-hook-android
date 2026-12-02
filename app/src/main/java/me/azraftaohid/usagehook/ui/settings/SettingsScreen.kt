@@ -167,8 +167,10 @@ fun SettingsScreen(
                 DataMaintenanceCard(
                     hasAnyWatermark = uiState.hasAnyWatermark,
                     deliveryLogsCount = uiState.deliveryLogsCount,
+                    retainSentPayloads = uiState.retainSentPayloads,
                     credentialsCorrupted = uiState.credentialsCorrupted,
                     onResetWatermarksClick = { showResetWatermarksDialog = true },
+                    onToggleRetainSentPayloads = { viewModel.setRetainSentPayloads(it) },
                     onClearLogsClick = { showClearLogsDialog = true },
                     onResetCredentialsClick = { showResetCredentialsDialog = true }
                 )
@@ -699,8 +701,10 @@ private fun ExcludedPackageRow(packageName: String) {
 private fun DataMaintenanceCard(
     hasAnyWatermark: Boolean,
     deliveryLogsCount: Int,
+    retainSentPayloads: Boolean,
     credentialsCorrupted: Boolean,
     onResetWatermarksClick: () -> Unit,
+    onToggleRetainSentPayloads: (Boolean) -> Unit,
     onClearLogsClick: () -> Unit,
     onResetCredentialsClick: () -> Unit
 ) {
@@ -717,6 +721,38 @@ private fun DataMaintenanceCard(
             buttonTag = "settings_reset_watermarks_button",
             onClick = onResetWatermarksClick
         )
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.maintenance_retain_payloads_title),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = stringResource(R.string.maintenance_retain_payloads_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = retainSentPayloads,
+                onCheckedChange = onToggleRetainSentPayloads,
+                modifier = Modifier.testTag("settings_retain_payloads_switch")
+            )
+        }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 

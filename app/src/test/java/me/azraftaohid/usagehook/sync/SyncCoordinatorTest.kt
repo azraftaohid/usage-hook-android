@@ -47,6 +47,7 @@ class SyncCoordinatorTest {
     private class FakeSettingsStore(initial: AppSettings) : SettingsStore {
         private val state = MutableStateFlow(initial)
         override val settingsFlow: Flow<AppSettings> = state.asStateFlow()
+        val recordedPayloadsByEntryId = mutableMapOf<String, String?>()
 
         override suspend fun ensureInitialized() = Unit
 
@@ -112,9 +113,17 @@ class SyncCoordinatorTest {
             webhookId: String?,
             entry: DeliveryLogEntry,
             newLastFinalizedDate: String?,
-            syncedAtMs: Long?
+            syncedAtMs: Long?,
+            sentPayloadJson: String?
         ) {
-            val updatedLogs = (listOf(entry) + state.value.deliveryLogs).take(SettingsRepository.MAX_LOG_ENTRIES)
+            recordedPayloadsByEntryId[entry.id] = sentPayloadJson
+            val entryWithPayloadMeta = if (sentPayloadJson != null && state.value.retainSentPayloads) {
+                entry.copy(hasPayload = true, payloadBytes = sentPayloadJson.toByteArray().size)
+            } else {
+                entry
+            }
+            val updatedLogs = (listOf(entryWithPayloadMeta) + state.value.deliveryLogs)
+                .take(SettingsRepository.MAX_LOG_ENTRIES)
             val updatedWebhooks = if (webhookId != null && (newLastFinalizedDate != null || syncedAtMs != null)) {
                 state.value.webhooks.map { webhook ->
                     if (webhook.id != webhookId) {
@@ -145,8 +154,12 @@ class SyncCoordinatorTest {
         }
 
         override suspend fun clearDeliveryLogs() {
+            recordedPayloadsByEntryId.clear()
             state.value = state.value.copy(deliveryLogs = emptyList())
         }
+
+        override suspend fun readDeliveryPayload(entryId: String): String? =
+            recordedPayloadsByEntryId[entryId]
 
         override suspend fun resetCorruptedCredentials() {
             state.value = state.value.copy(webhooks = emptyList(), credentialsCorrupted = false)
@@ -166,6 +179,10 @@ class SyncCoordinatorTest {
 
         override suspend fun setWifiOnly(enabled: Boolean) {
             state.value = state.value.copy(wifiOnly = enabled)
+        }
+
+        override suspend fun setRetainSentPayloads(enabled: Boolean) {
+            state.value = state.value.copy(retainSentPayloads = enabled)
         }
 
         fun snapshot(): AppSettings = state.value
@@ -1109,6 +1126,179 @@ class SyncCoordinatorTest {
         assertEquals(1, usageSource.readCalls)
         assertEquals(listOf(earliestEvent), usageSource.requestedEarliestEventDates)
         assertEquals(listOf(allDates), usageSource.requestedDateBatches)
+    }
+
+    @Test
+    fun `records exact wire jsonBody on SUCCESS, RETRYABLE_FAILURE, PERMANENT_FAILURE, and TEST attempts without secrets`() = runTest {
+        val secretUrl = "https://hooks.example.com/private-endpoint?token=secret-url-token"
+        val secretHeaderValue = "Bearer super-secret-header-token"
+        val endpoint = WebhookEndpoint(
+            id = "wh-1",
+            name = "Primary",
+            url = secretUrl,
+            headers = listOf(CustomHeader("Authorization", secretHeaderValue)),
+            enabled = true
+        )
+        val usageSource = FakeUsageDataSource(
+            snapshotsByDate = mapOf(today to sampleSnapshot(today, isFinal = false, foregroundMs = 15_000L))
+        )
+
+        val responses = listOf(
+            WebhookDeliveryResult.Success(httpCode = 200, durationMs = 10L) to DeliveryOutcome.SUCCESS,
+            WebhookDeliveryResult.RetryableFailure(httpCode = 503, durationMs = 12L, summary = "HTTP 503") to DeliveryOutcome.RETRYABLE_FAILURE,
+            WebhookDeliveryResult.PermanentFailure(httpCode = 400, durationMs = 8L, summary = "HTTP 400") to DeliveryOutcome.PERMANENT_FAILURE
+        )
+
+        for ((index, pair) in responses.withIndex()) {
+            val (response, expectedOutcome) = pair
+
+            // Regular sync attempt
+            val syncStore = FakeSettingsStore(baseSettings(endpoint))
+            val syncSender = FakeWebhookSender { response }
+            val syncCoordinator = SyncCoordinator(
+                settingsRepository = syncStore,
+                usageStatsReader = usageSource,
+                webhookClient = syncSender,
+                json = json,
+                clockMs = { fixedNowMs },
+                idGenerator = { "sync-cap-$index" },
+                androidSdk = 36,
+                appVersion = "1.0.0"
+            )
+            syncCoordinator.runSyncAll(SyncTrigger.MANUAL, zone)
+
+            val syncEntry = syncStore.snapshot().deliveryLogs.single()
+            assertEquals(expectedOutcome, syncEntry.outcome)
+            val capturedSyncJson = syncStore.recordedPayloadsByEntryId["sync-cap-$index"]
+            assertEquals(syncSender.posts.single().jsonBody, capturedSyncJson)
+            assertFalse(capturedSyncJson!!.contains(secretUrl))
+            assertFalse(capturedSyncJson.contains("secret-url-token"))
+            assertFalse(capturedSyncJson.contains(secretHeaderValue))
+
+            // TEST attempt
+            val testStore = FakeSettingsStore(baseSettings(endpoint))
+            val testSender = FakeWebhookSender { response }
+            val testCoordinator = SyncCoordinator(
+                settingsRepository = testStore,
+                usageStatsReader = usageSource,
+                webhookClient = testSender,
+                json = json,
+                clockMs = { fixedNowMs },
+                idGenerator = { "test-cap-$index" },
+                androidSdk = 36,
+                appVersion = "1.0.0"
+            )
+            testCoordinator.runTestWebhook("wh-1", zone)
+
+            val testEntry = testStore.snapshot().deliveryLogs.single()
+            assertEquals(SyncTrigger.TEST, testEntry.trigger)
+            assertEquals(expectedOutcome, testEntry.outcome)
+            val capturedTestJson = testStore.recordedPayloadsByEntryId["test-cap-$index"]
+            assertEquals(testSender.posts.single().jsonBody, capturedTestJson)
+            assertFalse(capturedTestJson!!.contains(secretUrl))
+            assertFalse(capturedTestJson.contains(secretHeaderValue))
+        }
+    }
+
+    @Test
+    fun `omits sentPayloadJson on pre-flight failures before payload construction`() = runTest {
+        // 1. USER_LOCKED
+        val lockedStore = FakeSettingsStore(baseSettings(webhook(id = "wh-1")))
+        val lockedCoordinator = SyncCoordinator(
+            settingsRepository = lockedStore,
+            usageStatsReader = FakeUsageDataSource(forcedReadResult = UsageReadResult.UserLocked),
+            webhookClient = FakeWebhookSender(),
+            json = json,
+            clockMs = { fixedNowMs },
+            idGenerator = { "pre-locked" }
+        )
+        lockedCoordinator.runSyncAll(SyncTrigger.MANUAL, zone)
+        assertTrue(lockedStore.recordedPayloadsByEntryId.containsKey("pre-locked"))
+        assertNull(lockedStore.recordedPayloadsByEntryId["pre-locked"])
+
+        // 2. Invalid URL (sync and test)
+        val invalidHook = webhook(id = "wh-bad", url = "ftp://invalid.example.com/hook")
+        val invalidSyncStore = FakeSettingsStore(baseSettings(invalidHook))
+        val invalidSyncCoordinator = SyncCoordinator(
+            settingsRepository = invalidSyncStore,
+            usageStatsReader = FakeUsageDataSource(),
+            webhookClient = FakeWebhookSender(),
+            json = json,
+            clockMs = { fixedNowMs },
+            idGenerator = { "pre-invalid-sync" }
+        )
+        invalidSyncCoordinator.runSyncAll(SyncTrigger.MANUAL, zone)
+        assertTrue(invalidSyncStore.recordedPayloadsByEntryId.containsKey("pre-invalid-sync"))
+        assertNull(invalidSyncStore.recordedPayloadsByEntryId["pre-invalid-sync"])
+
+        val invalidTestStore = FakeSettingsStore(baseSettings(invalidHook))
+        val invalidTestCoordinator = SyncCoordinator(
+            settingsRepository = invalidTestStore,
+            usageStatsReader = FakeUsageDataSource(),
+            webhookClient = FakeWebhookSender(),
+            json = json,
+            clockMs = { fixedNowMs },
+            idGenerator = { "pre-invalid-test" }
+        )
+        invalidTestCoordinator.runTestWebhook("wh-bad", zone)
+        assertTrue(invalidTestStore.recordedPayloadsByEntryId.containsKey("pre-invalid-test"))
+        assertNull(invalidTestStore.recordedPayloadsByEntryId["pre-invalid-test"])
+
+        // 3. Corrupted credentials (sync and test)
+        val corruptedStore = FakeSettingsStore(AppSettings(credentialsCorrupted = true, deviceId = "dev-1"))
+        val corruptedCoordinator = SyncCoordinator(
+            settingsRepository = corruptedStore,
+            usageStatsReader = FakeUsageDataSource(),
+            webhookClient = FakeWebhookSender(),
+            json = json,
+            clockMs = { fixedNowMs },
+            idGenerator = { "pre-corrupt" }
+        )
+        corruptedCoordinator.runSyncAll(SyncTrigger.MANUAL, zone)
+        assertTrue(corruptedStore.recordedPayloadsByEntryId.containsKey("pre-corrupt"))
+        assertNull(corruptedStore.recordedPayloadsByEntryId["pre-corrupt"])
+
+        // 4. Permission missing
+        val permStore = FakeSettingsStore(baseSettings(webhook(id = "wh-1")))
+        val permCoordinator = SyncCoordinator(
+            settingsRepository = permStore,
+            usageStatsReader = FakeUsageDataSource(forcedReadResult = UsageReadResult.PermissionMissing),
+            webhookClient = FakeWebhookSender(),
+            json = json,
+            clockMs = { fixedNowMs },
+            idGenerator = { "pre-perm" }
+        )
+        permCoordinator.runSyncAll(SyncTrigger.MANUAL, zone)
+        assertTrue(permStore.recordedPayloadsByEntryId.containsKey("pre-perm"))
+        assertNull(permStore.recordedPayloadsByEntryId["pre-perm"])
+
+        // 5. Usage read error
+        val readErrStore = FakeSettingsStore(baseSettings(webhook(id = "wh-1")))
+        val readErrCoordinator = SyncCoordinator(
+            settingsRepository = readErrStore,
+            usageStatsReader = FakeUsageDataSource(forcedReadResult = UsageReadResult.Error("boom")),
+            webhookClient = FakeWebhookSender(),
+            json = json,
+            clockMs = { fixedNowMs },
+            idGenerator = { "pre-read-err" }
+        )
+        readErrCoordinator.runSyncAll(SyncTrigger.MANUAL, zone)
+        assertTrue(readErrStore.recordedPayloadsByEntryId.containsKey("pre-read-err"))
+        assertNull(readErrStore.recordedPayloadsByEntryId["pre-read-err"])
+
+        // 6. No enabled webhooks
+        val emptyStore = FakeSettingsStore(baseSettings(webhook(id = "wh-off", enabled = false)))
+        val emptyCoordinator = SyncCoordinator(
+            settingsRepository = emptyStore,
+            usageStatsReader = FakeUsageDataSource(),
+            webhookClient = FakeWebhookSender(),
+            json = json,
+            clockMs = { fixedNowMs },
+            idGenerator = { "pre-empty" }
+        )
+        emptyCoordinator.runSyncAll(SyncTrigger.MANUAL, zone)
+        assertTrue(emptyStore.recordedPayloadsByEntryId.containsKey("pre-empty"))
+        assertNull(emptyStore.recordedPayloadsByEntryId["pre-empty"])
     }
 
     private fun emptySnapshot(date: LocalDate, isFinal: Boolean): DailyUsageSnapshot {

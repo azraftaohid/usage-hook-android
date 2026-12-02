@@ -66,7 +66,8 @@ class SettingsViewModelTest {
             webhookId: String?,
             entry: DeliveryLogEntry,
             newLastFinalizedDate: String?,
-            syncedAtMs: Long?
+            syncedAtMs: Long?,
+            sentPayloadJson: String?
         ) {
             state.value = state.value.copy(
                 deliveryLogs = (listOf(entry) + state.value.deliveryLogs)
@@ -77,6 +78,8 @@ class SettingsViewModelTest {
         override suspend fun clearDeliveryLogs() {
             state.value = state.value.copy(deliveryLogs = emptyList())
         }
+
+        override suspend fun readDeliveryPayload(entryId: String): String? = null
 
         override suspend fun resetCorruptedCredentials() {
             state.value = state.value.copy(webhooks = emptyList(), credentialsCorrupted = false)
@@ -96,6 +99,10 @@ class SettingsViewModelTest {
 
         override suspend fun setWifiOnly(enabled: Boolean) {
             state.value = state.value.copy(wifiOnly = enabled)
+        }
+
+        override suspend fun setRetainSentPayloads(enabled: Boolean) {
+            state.value = state.value.copy(retainSentPayloads = enabled)
         }
 
         fun snapshot(): AppSettings = state.value
@@ -274,5 +281,17 @@ class SettingsViewModelTest {
             vm.resetCorruptedCredentials()
             advanceUntilIdle()
             assertFalse(vm.uiState.value.credentialsCorrupted)
+
+            // Payload retention defaults to true and toggles cleanly in applicationScope
+            assertTrue(vm.uiState.value.retainSentPayloads)
+            vm.setRetainSentPayloads(false)
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.retainSentPayloads)
+            assertFalse(store.snapshot().retainSentPayloads)
+
+            vm.setRetainSentPayloads(true)
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.retainSentPayloads)
+            assertTrue(store.snapshot().retainSentPayloads)
         }
 }

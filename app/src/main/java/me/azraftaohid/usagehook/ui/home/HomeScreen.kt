@@ -73,6 +73,7 @@ import me.azraftaohid.usagehook.ui.AppTab
 import me.azraftaohid.usagehook.ui.formatDuration
 import me.azraftaohid.usagehook.ui.formatNextScheduleTime
 import me.azraftaohid.usagehook.ui.formatRelativeTime
+import me.azraftaohid.usagehook.ui.logs.DeliveryLogDetailSheet
 import me.azraftaohid.usagehook.usage.AppUsageSummary
 import me.azraftaohid.usagehook.usage.DailyUsageSnapshot
 import me.azraftaohid.usagehook.usage.UsagePermissionHelper
@@ -158,7 +159,8 @@ fun HomeScreen(
                 Box(modifier = Modifier.widthIn(max = 720.dp)) {
                     RecentSyncHistoryCard(
                         recentDeliveries = uiState.recentDeliveries,
-                        onViewAllLogs = { onSelectTab(AppTab.LOGS) }
+                        onViewAllLogs = { onSelectTab(AppTab.LOGS) },
+                        onLogClick = { viewModel.openLog(it) }
                     )
                 }
             }
@@ -187,6 +189,15 @@ fun HomeScreen(
                 }
             }
         }
+    }
+
+    val selectedEntry = uiState.selectedLogEntry
+    if (selectedEntry != null) {
+        DeliveryLogDetailSheet(
+            entry = selectedEntry,
+            payloadState = uiState.selectedLogPayloadState,
+            onDismiss = { viewModel.dismissLogDetail() }
+        )
     }
 }
 
@@ -556,7 +567,8 @@ private fun SyncOverviewStatusRow(
 @Composable
 private fun RecentSyncHistoryCard(
     recentDeliveries: List<DeliveryLogEntry>,
-    onViewAllLogs: () -> Unit
+    onViewAllLogs: () -> Unit,
+    onLogClick: (DeliveryLogEntry) -> Unit
 ) {
     HomeCardContainer(
         title = stringResource(R.string.home_recent_syncs_title),
@@ -584,9 +596,12 @@ private fun RecentSyncHistoryCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 recentDeliveries.forEachIndexed { index, entry ->
-                    RecentDeliveryRow(entry = entry)
+                    RecentDeliveryRow(
+                        entry = entry,
+                        onClick = { onLogClick(entry) }
+                    )
                     if (index < recentDeliveries.lastIndex) {
                         HorizontalDivider(
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
@@ -599,7 +614,10 @@ private fun RecentSyncHistoryCard(
 }
 
 @Composable
-private fun RecentDeliveryRow(entry: DeliveryLogEntry) {
+private fun RecentDeliveryRow(
+    entry: DeliveryLogEntry,
+    onClick: () -> Unit
+) {
     val (iconRes, iconTint, outcomeLabel) = when (entry.outcome) {
         DeliveryOutcome.SUCCESS -> Triple(
             R.drawable.ic_check_circle,
@@ -631,7 +649,13 @@ private fun RecentDeliveryRow(entry: DeliveryLogEntry) {
     } ?: outcomeLabel
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(MaterialTheme.shapes.small)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = 6.dp)
+            .testTag("home_recent_delivery_${entry.id}"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -668,6 +692,13 @@ private fun RecentDeliveryRow(entry: DeliveryLogEntry) {
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1
+        )
+
+        Icon(
+            painter = painterResource(R.drawable.ic_chevron_right),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(16.dp)
         )
     }
 }

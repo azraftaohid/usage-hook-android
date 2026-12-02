@@ -126,3 +126,15 @@ internal fun formatDateRange(
         "${start.format(formatter)} – ${end.format(formatter)}"
     }
 }
+
+internal fun formatByteSize(
+    bytes: Int,
+    locale: Locale = Locale.getDefault()
+): String {
+    val safeBytes = bytes.coerceAtLeast(0)
+    return when {
+        safeBytes < 1024 -> "$safeBytes B"
+        safeBytes < 1024 * 1024 -> String.format(locale, "%.1f KB", safeBytes / 1024.0)
+        else -> String.format(locale, "%.1f MB", safeBytes / (1024.0 * 1024.0))
+    }
+}

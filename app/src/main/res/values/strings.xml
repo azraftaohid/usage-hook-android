@@ -129,6 +129,8 @@
     <string name="maintenance_reset_watermarks_subtitle">Clear per-webhook finalized dates so future syncs start fresh from today</string>
     <string name="maintenance_reset_watermarks_dialog_title">Reset all sync watermarks?</string>
     <string name="maintenance_reset_watermarks_dialog_body">All configured webhooks will have their finalized date cleared. Future automatic or manual syncs will send today only unless you trigger Backfill.</string>
+    <string name="maintenance_retain_payloads_title">Retain sent payloads</string>
+    <string name="maintenance_retain_payloads_subtitle">Store sent JSON bodies locally for the latest 100 logs. Turning off keeps existing payloads until cleared or overwritten.</string>
     <string name="maintenance_clear_logs_title">Clear Delivery Logs</string>
     <plurals name="maintenance_clear_logs_subtitle_count">
         <item quantity="one">%1$d log entry stored</item>
@@ -136,7 +138,7 @@
     </plurals>
     <string name="maintenance_clear_logs_subtitle_empty">No delivery logs stored</string>
     <string name="maintenance_clear_logs_dialog_title">Clear all delivery logs?</string>
-    <string name="maintenance_clear_logs_dialog_body">This permanently removes all recorded delivery history entries from this device.</string>
+    <string name="maintenance_clear_logs_dialog_body">This permanently removes all recorded delivery history entries and retained request payloads from this device.</string>
     <string name="maintenance_reset_credentials_title">Reset Encrypted Credentials</string>
     <string name="maintenance_reset_credentials_subtitle">Clear unreadable Keystore ciphertext and remove broken webhooks</string>
     <string name="maintenance_reset_credentials_dialog_title">Reset encrypted credentials?</string>
@@ -226,5 +228,25 @@
         <item quantity="other">%1$d days</item>
     </plurals>
     <string name="logs_all_webhooks_fallback">All Webhooks</string>
+    <string name="logs_payload_badge_saved">JSON</string>
+    <string name="logs_payload_badge_size">JSON · %1$s</string>
     <string name="cd_clear_logs">Clear delivery logs</string>
+
+    <!-- Delivery Log Detail Sheet -->
+    <string name="log_detail_trigger_label">Trigger</string>
+    <string name="log_detail_http_status_label">HTTP status</string>
+    <string name="log_detail_duration_label">Duration</string>
+    <string name="log_detail_timestamp_label">Timestamp</string>
+    <string name="log_detail_dates_label">Target dates</string>
+    <string name="log_detail_delivery_id_label">Delivery ID</string>
+    <string name="log_detail_payload_size_label">Payload size</string>
+    <string name="log_detail_message_label">Message</string>
+    <string name="log_detail_payload_section_title">Sent payload</string>
+    <string name="log_detail_copy_json">Copy JSON</string>
+    <string name="log_detail_copied">Copied</string>
+    <string name="log_detail_copy_failed">Payload is too large to copy to clipboard.</string>
+    <string name="cd_copy_delivery_id">Copy delivery ID</string>
+    <string name="log_detail_loading_payload">Loading payload…</string>
+    <string name="log_detail_not_retained">No payload was stored for this entry. Payload retention may have been off, or this attempt failed before sending an HTTP request.</string>
+    <string name="log_detail_unavailable">The stored payload file is unavailable or could not be read.</string>
 </resources>

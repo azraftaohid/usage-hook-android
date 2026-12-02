@@ -26,6 +26,8 @@ import me.azraftaohid.usagehook.data.SyncTrigger
 import me.azraftaohid.usagehook.sync.ActiveSyncState
 import me.azraftaohid.usagehook.sync.SyncCoordinator
 import me.azraftaohid.usagehook.sync.SyncScheduleController
+import me.azraftaohid.usagehook.ui.logs.LogPayloadLoadState
+import me.azraftaohid.usagehook.ui.logs.loadDeliveryLogPayload
 import me.azraftaohid.usagehook.usage.DailyUsageSnapshot
 import me.azraftaohid.usagehook.usage.UsageDataSource
 import me.azraftaohid.usagehook.usage.UsagePermissionHelper
@@ -49,6 +51,8 @@ data class HomeUiState(
     val usageErrorMessage: String? = null,
     val recentSnapshots: List<DailyUsageSnapshot> = emptyList(),
     val todaySnapshot: DailyUsageSnapshot? = null,
+    val selectedLogEntry: DeliveryLogEntry? = null,
+    val selectedLogPayloadState: LogPayloadLoadState = LogPayloadLoadState.Idle,
     val snackbarMessage: String? = null
 ) {
     val isAnySyncActive: Boolean
@@ -68,6 +72,8 @@ private data class HomeEphemeralState(
     val usageErrorMessage: String? = null,
     val recentSnapshots: List<DailyUsageSnapshot> = emptyList(),
     val todaySnapshot: DailyUsageSnapshot? = null,
+    val selectedLogEntry: DeliveryLogEntry? = null,
+    val selectedLogPayloadState: LogPayloadLoadState = LogPayloadLoadState.Idle,
     val snackbarMessage: String? = null
 )
 
@@ -78,10 +84,12 @@ class HomeViewModel(
     private val usageStatsReader: UsageDataSource,
     private val applicationScope: CoroutineScope,
     private val permissionChecker: () -> Boolean,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default
 ) : ViewModel() {
 
     private var usageRefreshJob: Job? = null
+    private var payloadLoadJob: Job? = null
     private val ephemeralState = MutableStateFlow(
         HomeEphemeralState(hasUsagePermission = permissionChecker())
     )
@@ -154,6 +162,52 @@ class HomeViewModel(
             }
             showSnackbar(feedback)
             refresh()
+        }
+    }
+
+    fun openLog(entry: DeliveryLogEntry) {
+        payloadLoadJob?.cancel()
+        if (!entry.hasPayload) {
+            payloadLoadJob = null
+            ephemeralState.update {
+                it.copy(
+                    selectedLogEntry = entry,
+                    selectedLogPayloadState = LogPayloadLoadState.NotRetained
+                )
+            }
+            return
+        }
+
+        ephemeralState.update {
+            it.copy(
+                selectedLogEntry = entry,
+                selectedLogPayloadState = LogPayloadLoadState.Loading
+            )
+        }
+        payloadLoadJob = viewModelScope.launch {
+            val loadedState = loadDeliveryLogPayload(
+                entry = entry,
+                settingsRepository = settingsRepository,
+                computeDispatcher = computeDispatcher
+            )
+            ephemeralState.update { current ->
+                if (current.selectedLogEntry?.id == entry.id) {
+                    current.copy(selectedLogPayloadState = loadedState)
+                } else {
+                    current
+                }
+            }
+        }
+    }
+
+    fun dismissLogDetail() {
+        payloadLoadJob?.cancel()
+        payloadLoadJob = null
+        ephemeralState.update {
+            it.copy(
+                selectedLogEntry = null,
+                selectedLogPayloadState = LogPayloadLoadState.Idle
+            )
         }
     }
 
@@ -257,6 +311,8 @@ class HomeViewModel(
             usageErrorMessage = ephemeral.usageErrorMessage,
             recentSnapshots = ephemeral.recentSnapshots,
             todaySnapshot = ephemeral.todaySnapshot,
+            selectedLogEntry = ephemeral.selectedLogEntry,
+            selectedLogPayloadState = ephemeral.selectedLogPayloadState,
             snackbarMessage = ephemeral.snackbarMessage
         )
     }

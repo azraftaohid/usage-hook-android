@@ -1,7 +1,13 @@
 package me.azraftaohid.usagehook.data
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -373,6 +379,195 @@ class SettingsRepositoryTest {
         val secondSettings = repo2.getCurrentSettings()
         assertEquals(firstSettings.deviceId, secondSettings.deviceId)
         assertEquals("Pixel 9", secondSettings.deviceLabel)
+    }
+
+    @Test
+    fun `retainSentPayloads defaults to true and turning it off keeps existing payloads while stopping new saves`() = runTest {
+        val file = File(tempFolder.newFolder(), "settings_payload_toggle.preferences_pb")
+        val payloadDir = tempFolder.newFolder()
+        val dataStore = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        val payloadStore = FilePayloadStore(payloadDir)
+        val repo = SettingsRepository(
+            dataStore = dataStore,
+            cipher = AesGcmFakeCipher(),
+            json = json,
+            defaultDeviceLabel = "Pixel Test",
+            payloadStore = payloadStore
+        )
+
+        // Default is ON when key is absent
+        assertTrue(repo.settingsFlow.first().retainSentPayloads)
+
+        val idA = repo.upsertWebhook(name = "Hook A", url = "https://a.example.com/hook")
+        val firstJson = """{"syncId":"log-1","days":[{"date":"2026-11-29"}]}"""
+        repo.recordWebhookDelivery(
+            webhookId = idA,
+            entry = sampleLog(id = "log-1", webhookId = idA, webhookName = "Hook A"),
+            sentPayloadJson = firstJson
+        )
+
+        val afterFirst = repo.settingsFlow.first()
+        val firstEntry = afterFirst.deliveryLogs.single()
+        assertTrue(firstEntry.hasPayload)
+        assertEquals(firstJson.toByteArray(StandardCharsets.UTF_8).size, firstEntry.payloadBytes)
+        assertEquals(firstJson, repo.readDeliveryPayload("log-1"))
+
+        // Turn OFF retainSentPayloads: existing payload MUST remain intact
+        repo.setRetainSentPayloads(false)
+        assertFalse(repo.settingsFlow.first().retainSentPayloads)
+        assertEquals(firstJson, repo.readDeliveryPayload("log-1"))
+
+        // Recording a new delivery while OFF does NOT save a new payload
+        val secondJson = """{"syncId":"log-2","days":[{"date":"2026-11-30"}]}"""
+        repo.recordWebhookDelivery(
+            webhookId = idA,
+            entry = sampleLog(id = "log-2", webhookId = idA, webhookName = "Hook A"),
+            sentPayloadJson = secondJson
+        )
+
+        val afterSecond = repo.settingsFlow.first()
+        val secondEntry = afterSecond.deliveryLogs.first { it.id == "log-2" }
+        val preservedFirst = afterSecond.deliveryLogs.first { it.id == "log-1" }
+        assertFalse(secondEntry.hasPayload)
+        assertNull(secondEntry.payloadBytes)
+        assertNull(repo.readDeliveryPayload("log-2"))
+
+        assertTrue(preservedFirst.hasPayload)
+        assertEquals(firstJson, repo.readDeliveryPayload("log-1"))
+    }
+
+    @Test
+    fun `payloads evicted past MAX_LOG_ENTRIES are pruned and clearDeliveryLogs removes all stored payloads`() = runTest {
+        val file = File(tempFolder.newFolder(), "settings_payload_prune.preferences_pb")
+        val payloadDir = tempFolder.newFolder()
+        val dataStore = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        val payloadStore = FilePayloadStore(payloadDir)
+        val repo = SettingsRepository(
+            dataStore = dataStore,
+            cipher = AesGcmFakeCipher(),
+            json = json,
+            defaultDeviceLabel = "Pixel Test",
+            payloadStore = payloadStore
+        )
+
+        val idA = repo.upsertWebhook(name = "Hook A", url = "https://a.example.com/hook")
+
+        for (i in 1..105) {
+            repo.recordWebhookDelivery(
+                webhookId = idA,
+                entry = sampleLog(id = "entry-$i", webhookId = idA, webhookName = "Hook A"),
+                sentPayloadJson = """{"syncId":"entry-$i"}"""
+            )
+        }
+
+        val state = repo.settingsFlow.first()
+        assertEquals(SettingsRepository.MAX_LOG_ENTRIES, state.deliveryLogs.size)
+
+        // Entries 1..5 were evicted from the 100-entry ring buffer and their payloads must be pruned
+        for (i in 1..5) {
+            assertNull("Expected entry-$i payload to be pruned", repo.readDeliveryPayload("entry-$i"))
+            assertFalse(File(payloadDir, "entry-$i.json.gz").exists())
+        }
+        // Retained entries 6..105 remain readable
+        assertEquals("""{"syncId":"entry-6"}""", repo.readDeliveryPayload("entry-6"))
+        assertEquals("""{"syncId":"entry-105"}""", repo.readDeliveryPayload("entry-105"))
+        assertEquals(SettingsRepository.MAX_LOG_ENTRIES, payloadDir.listFiles()?.size)
+
+        // clearDeliveryLogs clears both DataStore entries and payload files
+        repo.clearDeliveryLogs()
+        assertTrue(repo.settingsFlow.first().deliveryLogs.isEmpty())
+        assertNull(repo.readDeliveryPayload("entry-105"))
+        assertTrue(payloadDir.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun `decodes legacy delivery logs lacking hasPayload and payloadBytes fields`() = runTest {
+        val file = File(tempFolder.newFolder(), "settings_legacy_logs.preferences_pb")
+        val dataStore = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        val legacyJson = """
+            [
+              {
+                "id": "legacy-1",
+                "timestampMs": 1700000000000,
+                "webhookId": "wh-1",
+                "webhookName": "Legacy Hook",
+                "targetDates": ["2026-11-28"],
+                "trigger": "AUTO",
+                "outcome": "SUCCESS",
+                "httpCode": 200,
+                "durationMs": 42,
+                "daysSent": 1,
+                "message": "Delivered 1 day(s) (HTTP 200)."
+              }
+            ]
+        """.trimIndent()
+
+        dataStore.edit { prefs ->
+            prefs[stringPreferencesKey("delivery_logs")] = legacyJson
+        }
+
+        val repo = SettingsRepository(
+            dataStore = dataStore,
+            cipher = AesGcmFakeCipher(),
+            json = json,
+            defaultDeviceLabel = "Pixel Test"
+        )
+
+        val settings = repo.settingsFlow.first()
+        assertTrue(settings.retainSentPayloads)
+        assertEquals(1, settings.deliveryLogs.size)
+        val entry = settings.deliveryLogs.single()
+        assertEquals("legacy-1", entry.id)
+        assertEquals(DeliveryOutcome.SUCCESS, entry.outcome)
+        assertFalse(entry.hasPayload)
+        assertNull(entry.payloadBytes)
+    }
+
+    @Test
+    fun `concurrent recordWebhookDelivery and clearDeliveryLogs keep DataStore flags and disk files consistent`() = runBlocking {
+        val file = File(tempFolder.newFolder(), "settings_concurrent_logs.preferences_pb")
+        val payloadDir = tempFolder.newFolder()
+        val dataStore = PreferenceDataStoreFactory.create { file }
+        val payloadStore = FilePayloadStore(payloadDir)
+        val repo = SettingsRepository(
+            dataStore = dataStore,
+            cipher = AesGcmFakeCipher(),
+            json = json,
+            defaultDeviceLabel = "Pixel Test",
+            payloadStore = payloadStore
+        )
+
+        val webhookId = repo.upsertWebhook(name = "Hook A", url = "https://a.example.com/hook")
+
+        val jobs = (1..40).map { i ->
+            async(Dispatchers.Default) {
+                if (i % 7 == 0) {
+                    repo.clearDeliveryLogs()
+                } else {
+                    repo.recordWebhookDelivery(
+                        webhookId = webhookId,
+                        entry = sampleLog(id = "conc-$i", webhookId = webhookId, webhookName = "Hook A"),
+                        sentPayloadJson = """{"syncId":"conc-$i","seq":$i}"""
+                    )
+                }
+            }
+        }
+        jobs.awaitAll()
+
+        val finalState = repo.settingsFlow.first()
+        val storedIdsInPrefs = finalState.deliveryLogs.map { it.id }.toSet()
+        for (entry in finalState.deliveryLogs) {
+            assertTrue("Expected hasPayload=true for ${entry.id}", entry.hasPayload)
+            assertEquals(
+                """{"syncId":"${entry.id}","seq":${entry.id.removePrefix("conc-")}}""",
+                repo.readDeliveryPayload(entry.id)
+            )
+        }
+        val filesOnDisk = payloadDir.listFiles().orEmpty()
+            .filter { it.name.endsWith(FilePayloadStore.FILE_SUFFIX) }
+            .map { it.name.removeSuffix(FilePayloadStore.FILE_SUFFIX) }
+            .toSet()
+        assertEquals(storedIdsInPrefs, filesOnDisk)
     }
 
     private fun sampleLog(

@@ -9,6 +9,8 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import me.azraftaohid.usagehook.data.AndroidKeystoreCipher
 import me.azraftaohid.usagehook.data.CredentialCipher
+import me.azraftaohid.usagehook.data.FilePayloadStore
+import me.azraftaohid.usagehook.data.PayloadStore
 import me.azraftaohid.usagehook.data.SettingsRepository
 import me.azraftaohid.usagehook.sync.SyncCoordinator
 import me.azraftaohid.usagehook.sync.SyncScheduler
@@ -28,10 +30,13 @@ class AppContainer(context: Context) {
 
     val credentialCipher: CredentialCipher = AndroidKeystoreCipher()
 
+    val payloadStore: PayloadStore = FilePayloadStore(context.applicationContext)
+
     val settingsRepository: SettingsRepository = SettingsRepository(
         context = context,
         cipher = credentialCipher,
-        json = json
+        json = json,
+        payloadStore = payloadStore
     )
 
     val appMetadataResolver: AppMetadataResolver = AppMetadataResolver(context)

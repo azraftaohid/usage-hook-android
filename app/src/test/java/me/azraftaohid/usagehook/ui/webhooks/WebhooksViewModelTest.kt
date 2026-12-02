@@ -120,7 +120,8 @@ class WebhooksViewModelTest {
             webhookId: String?,
             entry: DeliveryLogEntry,
             newLastFinalizedDate: String?,
-            syncedAtMs: Long?
+            syncedAtMs: Long?,
+            sentPayloadJson: String?
         ) {
             val updatedLogs = (listOf(entry) + state.value.deliveryLogs)
                 .take(SettingsRepository.MAX_LOG_ENTRIES)
@@ -157,6 +158,8 @@ class WebhooksViewModelTest {
             state.value = state.value.copy(deliveryLogs = emptyList())
         }
 
+        override suspend fun readDeliveryPayload(entryId: String): String? = null
+
         override suspend fun resetCorruptedCredentials() {
             state.value = state.value.copy(webhooks = emptyList(), credentialsCorrupted = false)
         }
@@ -175,6 +178,10 @@ class WebhooksViewModelTest {
 
         override suspend fun setWifiOnly(enabled: Boolean) {
             state.value = state.value.copy(wifiOnly = enabled)
+        }
+
+        override suspend fun setRetainSentPayloads(enabled: Boolean) {
+            state.value = state.value.copy(retainSentPayloads = enabled)
         }
 
         fun snapshot(): AppSettings = state.value

@@ -29,6 +29,7 @@ import me.azraftaohid.usagehook.sync.SyncCoordinator
 import me.azraftaohid.usagehook.sync.SyncScheduleController
 import me.azraftaohid.usagehook.sync.WebhookDeliveryResult
 import me.azraftaohid.usagehook.sync.WebhookSender
+import me.azraftaohid.usagehook.ui.logs.LogPayloadLoadState
 import me.azraftaohid.usagehook.usage.AppUsageSummary
 import me.azraftaohid.usagehook.usage.DailyUsageSnapshot
 import me.azraftaohid.usagehook.usage.RawEventsExportResult
@@ -53,7 +54,10 @@ class HomeViewModelTest {
 
     private val testDispatcher = StandardTestDispatcher()
 
-    private class FakeSettingsStore(initial: AppSettings) : SettingsStore {
+    private class FakeSettingsStore(
+        initial: AppSettings,
+        val payloadsById: MutableMap<String, String> = mutableMapOf()
+    ) : SettingsStore {
         private val state = MutableStateFlow(initial)
         override val settingsFlow: Flow<AppSettings> = state.asStateFlow()
 
@@ -76,7 +80,8 @@ class HomeViewModelTest {
             webhookId: String?,
             entry: DeliveryLogEntry,
             newLastFinalizedDate: String?,
-            syncedAtMs: Long?
+            syncedAtMs: Long?,
+            sentPayloadJson: String?
         ) {
             val updatedLogs = (listOf(entry) + state.value.deliveryLogs)
                 .take(SettingsRepository.MAX_LOG_ENTRIES)
@@ -100,11 +105,14 @@ class HomeViewModelTest {
             state.value = state.value.copy(deliveryLogs = emptyList())
         }
 
+        override suspend fun readDeliveryPayload(entryId: String): String? = payloadsById[entryId]
+
         override suspend fun resetCorruptedCredentials() = Unit
         override suspend fun setDeviceLabel(label: String) = Unit
         override suspend fun setAutoSyncEnabled(enabled: Boolean) = Unit
         override suspend fun setSyncInterval(interval: SyncInterval) = Unit
         override suspend fun setWifiOnly(enabled: Boolean) = Unit
+        override suspend fun setRetainSentPayloads(enabled: Boolean) = Unit
     }
 
     private class FakeSyncScheduleController : SyncScheduleController {
@@ -365,5 +373,93 @@ class HomeViewModelTest {
             vm.consumeSnackbar()
             advanceUntilIdle()
             assertNull(vm.uiState.value.snackbarMessage)
+        }
+
+    @Test
+    fun `openLog and dismissLogDetail manage delivery detail sheet state from Home`() =
+        runTest(testDispatcher) {
+            val retainedEntry = DeliveryLogEntry(
+                id = "home-log-1",
+                timestampMs = 5_000L,
+                webhookId = "w1",
+                webhookName = "Primary",
+                trigger = SyncTrigger.MANUAL,
+                outcome = DeliveryOutcome.SUCCESS,
+                httpCode = 200,
+                hasPayload = true,
+                payloadBytes = 30
+            )
+            val missingEntry = DeliveryLogEntry(
+                id = "home-log-missing",
+                timestampMs = 4_000L,
+                webhookId = "w1",
+                webhookName = "Primary",
+                trigger = SyncTrigger.MANUAL,
+                outcome = DeliveryOutcome.SUCCESS,
+                httpCode = 200,
+                hasPayload = true,
+                payloadBytes = 30
+            )
+            val noPayloadEntry = DeliveryLogEntry(
+                id = "home-log-none",
+                timestampMs = 3_000L,
+                webhookId = null,
+                webhookName = "All Webhooks",
+                trigger = SyncTrigger.AUTO,
+                outcome = DeliveryOutcome.USER_LOCKED,
+                hasPayload = false
+            )
+
+            val rawJson = """{"syncId":"home-log-1","test":true}"""
+            val store = FakeSettingsStore(
+                initial = AppSettings(
+                    deviceId = "dev-1",
+                    deviceLabel = "Pixel",
+                    deliveryLogs = listOf(retainedEntry, missingEntry, noPayloadEntry)
+                ),
+                payloadsById = mutableMapOf("home-log-1" to rawJson)
+            )
+            val usageSource = FakeUsageDataSource()
+            val coordinator = SyncCoordinator(
+                settingsRepository = store,
+                usageStatsReader = usageSource,
+                webhookClient = FakeWebhookSender(),
+                json = json
+            )
+            val appScope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+            val vm = HomeViewModel(
+                settingsRepository = store,
+                syncCoordinator = coordinator,
+                syncScheduler = FakeSyncScheduleController(),
+                usageStatsReader = usageSource,
+                applicationScope = appScope,
+                permissionChecker = { true },
+                ioDispatcher = testDispatcher,
+                computeDispatcher = testDispatcher
+            )
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                vm.uiState.collect {}
+            }
+            advanceUntilIdle()
+
+            vm.openLog(retainedEntry)
+            advanceUntilIdle()
+            assertEquals(retainedEntry, vm.uiState.value.selectedLogEntry)
+            val loaded = vm.uiState.value.selectedLogPayloadState as LogPayloadLoadState.Loaded
+            assertEquals(rawJson, loaded.rawJson)
+            assertTrue(loaded.prettyJson.contains("\"syncId\": \"home-log-1\""))
+
+            vm.openLog(noPayloadEntry)
+            advanceUntilIdle()
+            assertEquals(LogPayloadLoadState.NotRetained, vm.uiState.value.selectedLogPayloadState)
+
+            vm.openLog(missingEntry)
+            advanceUntilIdle()
+            assertEquals(LogPayloadLoadState.Unavailable, vm.uiState.value.selectedLogPayloadState)
+
+            vm.dismissLogDetail()
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.selectedLogEntry)
+            assertEquals(LogPayloadLoadState.Idle, vm.uiState.value.selectedLogPayloadState)
         }
 }

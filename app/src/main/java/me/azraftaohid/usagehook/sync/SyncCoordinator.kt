@@ -477,7 +477,8 @@ class SyncCoordinator(
                             webhookId = webhook.id,
                             entry = batchEntry,
                             newLastFinalizedDate = newWatermark,
-                            syncedAtMs = sentAtMs
+                            syncedAtMs = sentAtMs,
+                            sentPayloadJson = jsonBody
                         )
                         deliveredDays += batch.size
                         completedBatches += 1
@@ -503,7 +504,8 @@ class SyncCoordinator(
                             totalBatches = totalBatches,
                             deliveredDays = deliveredDays,
                             totalDays = totalDays,
-                            completedBatches = completedBatches
+                            completedBatches = completedBatches,
+                            sentPayloadJson = jsonBody
                         )
                         break
                     }
@@ -525,7 +527,8 @@ class SyncCoordinator(
                             totalBatches = totalBatches,
                             deliveredDays = deliveredDays,
                             totalDays = totalDays,
-                            completedBatches = completedBatches
+                            completedBatches = completedBatches,
+                            sentPayloadJson = jsonBody
                         )
                         break
                     }
@@ -602,7 +605,8 @@ class SyncCoordinator(
         totalBatches: Int,
         deliveredDays: Int,
         totalDays: Int,
-        completedBatches: Int
+        completedBatches: Int,
+        sentPayloadJson: String
     ): WebhookSyncResult {
         val batchLogMessage = if (totalBatches > 1) {
             truncateMessage("Batch $batchNumber/$totalBatches failed: $summary")
@@ -624,7 +628,8 @@ class SyncCoordinator(
         )
         settingsRepository.recordWebhookDelivery(
             webhookId = webhook.id,
-            entry = batchEntry
+            entry = batchEntry,
+            sentPayloadJson = sentPayloadJson
         )
         val resultSummary = when {
             totalBatches == 1 -> summary
@@ -738,7 +743,11 @@ class SyncCoordinator(
                     daysSent = 0,
                     message = "Test webhook succeeded (HTTP ${deliveryResult.httpCode})."
                 )
-                settingsRepository.recordWebhookDelivery(webhookId = webhook.id, entry = entry)
+                settingsRepository.recordWebhookDelivery(
+                    webhookId = webhook.id,
+                    entry = entry,
+                    sentPayloadJson = jsonBody
+                )
                 WebhookSyncResult(
                     webhookId = webhook.id,
                     webhookName = webhook.name,
@@ -761,7 +770,11 @@ class SyncCoordinator(
                     daysSent = 0,
                     message = deliveryResult.summary
                 )
-                settingsRepository.recordWebhookDelivery(webhookId = webhook.id, entry = entry)
+                settingsRepository.recordWebhookDelivery(
+                    webhookId = webhook.id,
+                    entry = entry,
+                    sentPayloadJson = jsonBody
+                )
                 WebhookSyncResult(
                     webhookId = webhook.id,
                     webhookName = webhook.name,
@@ -784,7 +797,11 @@ class SyncCoordinator(
                     daysSent = 0,
                     message = deliveryResult.summary
                 )
-                settingsRepository.recordWebhookDelivery(webhookId = webhook.id, entry = entry)
+                settingsRepository.recordWebhookDelivery(
+                    webhookId = webhook.id,
+                    entry = entry,
+                    sentPayloadJson = jsonBody
+                )
                 WebhookSyncResult(
                     webhookId = webhook.id,
                     webhookName = webhook.name,

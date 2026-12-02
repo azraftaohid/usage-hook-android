@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -62,6 +63,7 @@ import me.azraftaohid.usagehook.R
 import me.azraftaohid.usagehook.data.DeliveryLogEntry
 import me.azraftaohid.usagehook.data.DeliveryOutcome
 import me.azraftaohid.usagehook.ui.AppTab
+import me.azraftaohid.usagehook.ui.formatByteSize
 import me.azraftaohid.usagehook.ui.formatExactTimestamp
 import me.azraftaohid.usagehook.ui.formatRelativeTime
 import me.azraftaohid.usagehook.ui.formatTargetDatesSummary
@@ -191,7 +193,10 @@ fun LogsScreen(
                             key = { "${it.id}_${it.timestampMs}" }
                         ) { entry ->
                             Box(modifier = Modifier.widthIn(max = 720.dp)) {
-                                DeliveryLogCard(entry = entry)
+                                DeliveryLogCard(
+                                    entry = entry,
+                                    onClick = { viewModel.openLog(entry) }
+                                )
                             }
                         }
                     }
@@ -225,6 +230,15 @@ fun LogsScreen(
                     Text(stringResource(R.string.action_cancel))
                 }
             }
+        )
+    }
+
+    val selectedEntry = uiState.selectedLogEntry
+    if (selectedEntry != null) {
+        DeliveryLogDetailSheet(
+            entry = selectedEntry,
+            payloadState = uiState.selectedLogPayloadState,
+            onDismiss = { viewModel.dismissLogDetail() }
         )
     }
 }
@@ -356,7 +370,10 @@ private fun WebhookFilterRow(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DeliveryLogCard(entry: DeliveryLogEntry) {
+private fun DeliveryLogCard(
+    entry: DeliveryLogEntry,
+    onClick: () -> Unit
+) {
     val outcomeStyle = when (entry.outcome) {
         DeliveryOutcome.SUCCESS -> OutcomeVisualStyle(
             iconRes = R.drawable.ic_check_circle,
@@ -394,7 +411,11 @@ private fun DeliveryLogCard(entry: DeliveryLogEntry) {
     val targetDateSummary = formatTargetDatesSummary(entry.targetDates)
 
     OutlinedCard(
+        onClick = onClick,
         shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
         modifier = Modifier
             .fillMaxWidth()
@@ -403,7 +424,6 @@ private fun DeliveryLogCard(entry: DeliveryLogEntry) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceContainerLow)
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -483,6 +503,13 @@ private fun DeliveryLogCard(entry: DeliveryLogEntry) {
                         )
                     )
                 }
+
+                if (entry.hasPayload) {
+                    val payloadPillText = entry.payloadBytes?.let { bytes ->
+                        stringResource(R.string.logs_payload_badge_size, formatByteSize(bytes))
+                    } ?: stringResource(R.string.logs_payload_badge_saved)
+                    LogMetadataPill(text = payloadPillText)
+                }
             }
 
             if (entry.message.isNotBlank()) {
@@ -497,13 +524,26 @@ private fun DeliveryLogCard(entry: DeliveryLogEntry) {
                 )
             }
 
-            Text(
-                text = "${formatRelativeTime(entry.timestampMs)} · ${
-                    formatExactTimestamp(entry.timestampMs)
-                }",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${formatRelativeTime(entry.timestampMs)} · ${
+                        formatExactTimestamp(entry.timestampMs)
+                    }",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    painter = painterResource(R.drawable.ic_chevron_right),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
         }
     }
 }

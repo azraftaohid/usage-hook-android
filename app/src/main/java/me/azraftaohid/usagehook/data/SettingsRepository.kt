@@ -11,10 +11,15 @@ import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -51,10 +56,13 @@ interface SettingsStore {
         webhookId: String?,
         entry: DeliveryLogEntry,
         newLastFinalizedDate: String? = null,
-        syncedAtMs: Long? = null
+        syncedAtMs: Long? = null,
+        sentPayloadJson: String? = null
     )
 
     suspend fun clearDeliveryLogs()
+
+    suspend fun readDeliveryPayload(entryId: String): String?
 
     suspend fun resetCorruptedCredentials()
 
@@ -65,23 +73,31 @@ interface SettingsStore {
     suspend fun setSyncInterval(interval: SyncInterval)
 
     suspend fun setWifiOnly(enabled: Boolean)
+
+    suspend fun setRetainSentPayloads(enabled: Boolean)
 }
 
 class SettingsRepository(
     private val dataStore: DataStore<Preferences>,
     private val cipher: CredentialCipher,
     private val json: Json,
-    private val defaultDeviceLabel: String = Build.MODEL.orEmpty().ifBlank { "Android Device" }
+    private val defaultDeviceLabel: String = Build.MODEL.orEmpty().ifBlank { "Android Device" },
+    private val payloadStore: PayloadStore = NoOpPayloadStore,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : SettingsStore {
     constructor(
         context: Context,
         cipher: CredentialCipher,
-        json: Json
+        json: Json,
+        payloadStore: PayloadStore = FilePayloadStore(context.applicationContext)
     ) : this(
         dataStore = context.applicationContext.usageHookDataStore,
         cipher = cipher,
-        json = json
+        json = json,
+        payloadStore = payloadStore
     )
+
+    private val logStorageMutex = Mutex()
 
     override val settingsFlow: Flow<AppSettings> = dataStore.data
         .catch { exception ->
@@ -214,11 +230,30 @@ class SettingsRepository(
         webhookId: String?,
         entry: DeliveryLogEntry,
         newLastFinalizedDate: String?,
-        syncedAtMs: Long?
-    ) {
+        syncedAtMs: Long?,
+        sentPayloadJson: String?
+    ) = logStorageMutex.withLock {
+        val savedPayloadBytes = if (sentPayloadJson != null && isRetainSentPayloadsEnabled()) {
+            withContext(ioDispatcher) {
+                payloadStore.save(entry.id, sentPayloadJson)
+            }
+        } else {
+            null
+        }
+        val entryToRecord = if (savedPayloadBytes != null) {
+            entry.copy(hasPayload = true, payloadBytes = savedPayloadBytes)
+        } else {
+            entry.copy(hasPayload = false, payloadBytes = null)
+        }
+
+        var retainedIds: Set<String> = emptySet()
+        var wasTrimmed = false
         dataStore.edit { prefs ->
             val existingLogs = decodeDeliveryLogs(prefs[KEY_DELIVERY_LOGS])
-            val updatedLogs = (listOf(entry) + existingLogs).take(MAX_LOG_ENTRIES)
+            val combinedLogs = listOf(entryToRecord) + existingLogs
+            wasTrimmed = combinedLogs.size > MAX_LOG_ENTRIES
+            val updatedLogs = combinedLogs.take(MAX_LOG_ENTRIES)
+            retainedIds = updatedLogs.map { it.id }.toSet()
             prefs[KEY_DELIVERY_LOGS] = json.encodeToString(updatedLogs)
 
             if (webhookId != null && (newLastFinalizedDate != null || syncedAtMs != null)) {
@@ -243,11 +278,26 @@ class SettingsRepository(
                 }
             }
         }
+
+        if (wasTrimmed || savedPayloadBytes != null) {
+            withContext(ioDispatcher) {
+                payloadStore.pruneTo(retainedIds)
+            }
+        }
     }
 
-    override suspend fun clearDeliveryLogs() {
+    override suspend fun clearDeliveryLogs() = logStorageMutex.withLock {
         dataStore.edit { prefs ->
             prefs.remove(KEY_DELIVERY_LOGS)
+        }
+        withContext(ioDispatcher) {
+            payloadStore.clearAll()
+        }
+    }
+
+    override suspend fun readDeliveryPayload(entryId: String): String? {
+        return withContext(ioDispatcher) {
+            payloadStore.read(entryId)
         }
     }
 
@@ -283,6 +333,25 @@ class SettingsRepository(
         dataStore.edit { prefs ->
             prefs[KEY_WIFI_ONLY] = enabled
         }
+    }
+
+    override suspend fun setRetainSentPayloads(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_RETAIN_SENT_PAYLOADS] = enabled
+        }
+    }
+
+    private suspend fun isRetainSentPayloadsEnabled(): Boolean {
+        return dataStore.data
+            .catch { exception ->
+                if (exception is IOException) {
+                    emit(emptyPreferences())
+                } else {
+                    throw exception
+                }
+            }
+            .map { prefs -> prefs[KEY_RETAIN_SENT_PAYLOADS] ?: true }
+            .first()
     }
 
     private fun writeEncryptedSecrets(
@@ -373,6 +442,7 @@ class SettingsRepository(
             autoSyncEnabled = prefs[KEY_AUTO_SYNC_ENABLED] ?: false,
             syncInterval = SyncInterval.fromHours(intervalHours),
             wifiOnly = prefs[KEY_WIFI_ONLY] ?: false,
+            retainSentPayloads = prefs[KEY_RETAIN_SENT_PAYLOADS] ?: true,
             deliveryLogs = decodeDeliveryLogs(prefs[KEY_DELIVERY_LOGS])
         )
     }
@@ -405,6 +475,7 @@ class SettingsRepository(
         private val KEY_AUTO_SYNC_ENABLED = booleanPreferencesKey("auto_sync_enabled")
         private val KEY_SYNC_INTERVAL_HOURS = longPreferencesKey("sync_interval_hours")
         private val KEY_WIFI_ONLY = booleanPreferencesKey("wifi_only")
+        private val KEY_RETAIN_SENT_PAYLOADS = booleanPreferencesKey("retain_sent_payloads")
         private val KEY_DELIVERY_LOGS = stringPreferencesKey("delivery_logs")
     }
 }

@@ -81,7 +81,9 @@ data class DeliveryLogEntry(
     val httpCode: Int? = null,
     val durationMs: Long = 0L,
     val daysSent: Int = 0,
-    val message: String = ""
+    val message: String = "",
+    val hasPayload: Boolean = false,
+    val payloadBytes: Int? = null
 ) {
     val isSuccess: Boolean
         get() = outcome == DeliveryOutcome.SUCCESS
@@ -95,5 +97,6 @@ data class AppSettings(
     val autoSyncEnabled: Boolean = false,
     val syncInterval: SyncInterval = SyncInterval.DEFAULT,
     val wifiOnly: Boolean = false,
+    val retainSentPayloads: Boolean = true,
     val deliveryLogs: List<DeliveryLogEntry> = emptyList()
 )

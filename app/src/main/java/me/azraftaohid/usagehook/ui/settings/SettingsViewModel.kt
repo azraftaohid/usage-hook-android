@@ -37,6 +37,7 @@ data class SettingsUiState(
     val hasUsagePermission: Boolean = false,
     val credentialsCorrupted: Boolean = false,
     val deliveryLogsCount: Int = 0,
+    val retainSentPayloads: Boolean = true,
     val defaultLauncherPackage: String? = null,
     val snackbarMessage: String? = null
 )
@@ -154,6 +155,12 @@ class SettingsViewModel(
         }
     }
 
+    fun setRetainSentPayloads(enabled: Boolean) {
+        applicationScope.launch {
+            settingsRepository.setRetainSentPayloads(enabled)
+        }
+    }
+
     fun resetCorruptedCredentials() {
         applicationScope.launch {
             settingsRepository.resetCorruptedCredentials()
@@ -198,6 +205,7 @@ class SettingsViewModel(
             hasUsagePermission = ephemeral.hasUsagePermission,
             credentialsCorrupted = settings.credentialsCorrupted,
             deliveryLogsCount = settings.deliveryLogs.size,
+            retainSentPayloads = settings.retainSentPayloads,
             defaultLauncherPackage = ephemeral.defaultLauncherPackage,
             snackbarMessage = ephemeral.snackbarMessage
         )
