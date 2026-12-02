@@ -56,7 +56,7 @@
     - Recent sync history summary (latest delivery outcomes across webhooks).
     - Today's screen-time summary + top apps breakdown with native Compose progress bars, plus a recent daily screen-time bar graph (spanning available ~3–7 day `queryEvents` retention) drawn using native Compose `Canvas` (zero external charting libraries).
   - **`Webhooks`:**
-    - Manage multiple configured webhooks (name, enabled switch, non-HTTPS `http://` warning badge, per-webhook `lastFinalizedDate` / last result, and per-webhook actions: **Test**, **Sync Now**, **Backfill**, **Edit**, **Delete**).
+    - Manage multiple configured webhooks in a clean grouped Material 3 list (name, quiet masked URL, concise delivery/watermark status, enabled switch, and top-bar **Sync All**); tapping a webhook opens a per-webhook action sheet with full details and actions (**Sync Now**, **Test**, **Backfill**, **Edit**, **Delete**). Do not display persistent `http://` warning badges on the list.
     - Create and edit a webhook (display name, URL, custom HTTP headers key/value list, enabled toggle) in a modal bottom sheet (`WebhookEditorSheet`).
   - **`Logs`:**
     - Chronological delivery history (bounded ring buffer, e.g., latest 100 entries across all webhooks) filterable by webhook and outcome (`Success`, `RetryableFailure`, `PermanentFailure`, `UserLocked`), displaying timestamp, webhook name, target date, trigger (`AUTO`, `MANUAL`, `TEST`, `BACKFILL`), HTTP status, and URL-scrubbed error snippet (`<= 256` chars), plus a clear-logs action.
@@ -67,7 +67,7 @@
 - **Permission Check & Sideload Restricted Settings (API 33+):**
   - Check Usage Access via `AppOpsManager.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, ...)` (do not use deprecated `checkOpNoThrow`).
   - Sideloaded APKs hit Android's *Restricted Settings* block when enabling Usage Access. When permission is missing on API 33+, surface concise inline instructions and a direct button to App Info (`ACTION_APPLICATION_DETAILS_SETTINGS`) alongside Usage Access (`ACTION_USAGE_ACCESS_SETTINGS`).
-- **Cleartext HTTP Warning:** Display a clear, non-blocking inline UI warning in `WebhookEditorSheet` and a warning indicator in the `Webhooks` list whenever a webhook URL uses `http://` instead of `https://`.
+- **Cleartext HTTP Warning:** Display a clear, non-blocking inline UI warning in `WebhookEditorSheet` when creating a new `http://` webhook or changing an existing webhook's URL to `http://`. Do not show persistent `http://` warning badges on the `Webhooks` list or re-warn when editing non-URL fields of an already-saved `http://` webhook.
 
 ### 2. DI & State Management
 - Manual `AppContainer` in `UsageHookApp : Application()`.
@@ -96,7 +96,7 @@
 ### 5. Security, Secrets & Network Policy
 - Encrypt all webhook credentials (`Map<webhookId, {url, headers}>`) as a **single JSON blob** behind `CredentialCipher` (`AndroidKeystoreCipher`, `AES/GCM/NoPadding`, 256-bit key, fresh random IV per encryption, alias `"usage_hook_credentials_key"`). Store non-secret metadata (`webhookId`, display `name`, `enabled`, `lastFinalizedDate`, delivery logs, global schedule config) in Preferences DataStore; NEVER store raw URLs or header values in plaintext preferences or logs.
 - **Backup & D2D Transfer Hardening:** Set `android:allowBackup="false"`, `android:fullBackupContent="false"`, AND `android:dataExtractionRules="@xml/data_extraction_rules"` excluding DataStore from both `<cloud-backup>` and `<device-transfer>` (on Android 12+, `allowBackup="false"` alone does not prevent D2D transfer from copying ciphertext without the hardware-bound Keystore key). Catch `GeneralSecurityException` / `AEADBadTagException` on decryption failure and reset corrupted encrypted credentials gracefully instead of crash-looping.
-- **Cleartext HTTP Policy:** Configure `android:networkSecurityConfig="@xml/network_security_config"` with `<base-config cleartextTrafficPermitted="true" />` (do NOT use deprecated `android:usesCleartextTraffic`) so `http://` webhooks work for any user-specified host; enforce the UI warnings for non-HTTPS URLs.
+- **Cleartext HTTP Policy:** Configure `android:networkSecurityConfig="@xml/network_security_config"` with `<base-config cleartextTrafficPermitted="true" />` (do NOT use deprecated `android:usesCleartextTraffic`) so `http://` webhooks work for any user-specified host; enforce the inline UI warning in `WebhookEditorSheet` when creating or switching to a non-HTTPS URL.
 - OkHttp MUST set `followRedirects(false)` and `followSslRedirects(false)` to prevent header leakage and redirect-based SSRF. Classify `3xx` as `PermanentFailure`.
 - Scrub **all** configured webhook URLs (host, path, and query parameters) from error snippets (`<= 256` chars). Never log webhook URLs or header values.
 
