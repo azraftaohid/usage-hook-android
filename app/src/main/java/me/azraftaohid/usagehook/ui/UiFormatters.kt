@@ -183,6 +183,36 @@ internal fun formatHomeScheduleBadgeText(
     }
 }
 
+internal fun formatSettingsSchedulePrimaryText(
+    config: SyncScheduleConfig,
+    is24Hour: Boolean,
+    locale: Locale = Locale.getDefault()
+): String {
+    return when (config.mode) {
+        SyncScheduleMode.INTERVAL -> {
+            val safeMinutes = config.intervalMinutes.coerceAtLeast(1L)
+            val hours = safeMinutes / 60L
+            val remMinutes = safeMinutes % 60L
+            when {
+                hours == 0L -> if (remMinutes == 1L) "Every minute" else "Every $remMinutes minutes"
+                remMinutes == 0L -> if (hours == 1L) "Every hour" else "Every $hours hours"
+                else -> "Every ${formatIntervalMinutes(safeMinutes)}"
+            }
+        }
+
+        SyncScheduleMode.DAILY_TIMES -> {
+            if (config.scheduledTimes.isEmpty()) {
+                "No daily times set"
+            } else {
+                val formatted = config.scheduledTimes.joinToString(", ") { time ->
+                    formatDailySyncTime(time, is24Hour, locale)
+                }
+                "Daily at $formatted"
+            }
+        }
+    }
+}
+
 internal fun formatHomeSchedulePrimaryText(
     autoSyncEnabled: Boolean,
     config: SyncScheduleConfig,

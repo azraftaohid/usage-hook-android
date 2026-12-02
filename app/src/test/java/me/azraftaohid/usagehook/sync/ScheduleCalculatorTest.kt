@@ -332,4 +332,67 @@ class ScheduleCalculatorTest {
             ScheduleCalculator.validateDailyTimeCandidate(wrapNextFree, wrapConsecutive)
         )
     }
+
+    @Test
+    fun `nextScheduledSlot returns upcoming slot across same-day, wrap-to-tomorrow, cutoff, empty, and DST`() {
+        val utc = ZoneId.of("UTC")
+        val slots = listOf(DailySyncTime(21, 0), DailySyncTime(9, 0), DailySyncTime(14, 30))
+
+        // Empty list returns null
+        assertNull(
+            ScheduleCalculator.nextScheduledSlot(
+                now = Instant.parse("2026-11-29T10:00:00Z"),
+                zoneId = utc,
+                times = emptyList()
+            )
+        )
+
+        // Same-day upcoming slot
+        assertEquals(
+            DailySyncTime(14, 30),
+            ScheduleCalculator.nextScheduledSlot(
+                now = Instant.parse("2026-11-29T10:00:00Z"),
+                zoneId = utc,
+                times = slots
+            )
+        )
+
+        // Within minLeadSeconds cutoff (14:29:15 -> 14:30 is 45s away) skips to 21:00
+        assertEquals(
+            DailySyncTime(21, 0),
+            ScheduleCalculator.nextScheduledSlot(
+                now = Instant.parse("2026-11-29T14:29:15Z"),
+                zoneId = utc,
+                times = slots,
+                minLeadSeconds = 60L
+            )
+        )
+
+        // Wrap to tomorrow's earliest slot after last slot of day
+        assertEquals(
+            DailySyncTime(9, 0),
+            ScheduleCalculator.nextScheduledSlot(
+                now = Instant.parse("2026-11-29T22:00:00Z"),
+                zoneId = utc,
+                times = slots
+            )
+        )
+
+        // DST spring-forward boundary: returns configured DailySyncTime(2, 30) even though wall clock resolves to 03:30 EDT
+        val ny = ZoneId.of("America/New_York")
+        val springSlots = listOf(DailySyncTime(2, 30), DailySyncTime(18, 0))
+        val beforeGap = ZonedDateTime.parse("2026-03-08T01:45:00-05:00[America/New_York]").toInstant()
+        assertEquals(
+            DailySyncTime(2, 30),
+            ScheduleCalculator.nextScheduledSlot(beforeGap, ny, springSlots)
+        )
+
+        // DST fall-back overlap: during repeated 01:15 EST hour after 01:30 EDT already passed, picks next slot (18:00)
+        val fallSlots = listOf(DailySyncTime(1, 30), DailySyncTime(18, 0))
+        val duringSecondHour = ZonedDateTime.parse("2026-11-01T01:15:00-05:00[America/New_York]").toInstant()
+        assertEquals(
+            DailySyncTime(18, 0),
+            ScheduleCalculator.nextScheduledSlot(duringSecondHour, ny, fallSlots)
+        )
+    }
 }

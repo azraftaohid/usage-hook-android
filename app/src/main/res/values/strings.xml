@@ -20,6 +20,7 @@
     <string name="action_backfilling_batch">Backfilling %1$d/%2$d…</string>
     <string name="action_reset">Reset</string>
     <string name="action_clear">Clear</string>
+    <string name="action_done">Done</string>
     <string name="cd_warning_icon">Warning</string>
     <string name="cd_status_icon">Status</string>
     <string name="cd_open_settings">Open settings</string>
@@ -97,20 +98,23 @@
     <string name="headers_limit_reached">Maximum of 5 custom headers reached.</string>
 
     <!-- Settings Tab -->
-    <string name="settings_schedule_title">Background Sync Schedule</string>
-    <string name="auto_sync_title">Automatic Sync</string>
-    <string name="auto_sync_subtitle">Sync all enabled webhooks automatically in the background via WorkManager</string>
+    <string name="settings_schedule_title">Background Sync</string>
+    <string name="settings_schedule_sheet_title">Sync Schedule</string>
+    <string name="auto_sync_title">Automatic sync</string>
     <string name="auto_sync_no_webhooks_hint">Automatic sync is enabled, but no webhooks are currently enabled. Tap to open Webhooks.</string>
-    <string name="auto_sync_no_scheduled_times_hint">Automatic sync is enabled in Daily Times mode, but no sync times are configured yet. Add at least one time below.</string>
-    <string name="status_next_scheduled">Next scheduled run: ~%1$s</string>
-    <string name="status_next_pending">Next scheduled run: Pending</string>
-    <string name="status_next_paused">Automatic sync is paused</string>
+    <string name="auto_sync_no_scheduled_times_hint">Automatic sync is enabled in Daily Times mode, but no sync times are configured yet. Tap to add a sync time.</string>
+    <string name="status_next_scheduled">Next ~%1$s</string>
+    <string name="status_next_pending">Next run pending</string>
+    <string name="status_next_paused">Paused</string>
     <string name="status_next_add_times">Add at least one sync time</string>
-    <string name="schedule_mode_label">Schedule Mode</string>
+    <string name="settings_schedule_row_subtitle_interval">Repeating interval · Tap to edit</string>
+    <plurals name="settings_schedule_row_subtitle_daily">
+        <item quantity="one">%1$d scheduled time · Tap to edit</item>
+        <item quantity="other">%1$d scheduled times · Tap to edit</item>
+    </plurals>
     <string name="schedule_mode_interval">Interval</string>
     <string name="schedule_mode_daily_times">Daily Times</string>
-    <string name="interval_label">Sync Interval</string>
-    <string name="interval_custom_chip">Custom</string>
+    <string name="interval_custom_chip">Custom…</string>
     <string name="interval_custom_chip_value">Custom · %1$s</string>
     <string name="custom_interval_dialog_title">Custom Sync Interval</string>
     <string name="custom_interval_hours_label">Hours</string>
@@ -118,9 +122,9 @@
     <string name="custom_interval_error_too_short">Minimum interval is 15 minutes (Android WorkManager limit)</string>
     <string name="custom_interval_error_too_long">Maximum interval is 24 hours</string>
     <string name="custom_interval_error_invalid_minutes">Minutes must be between 0 and 59</string>
-    <string name="daily_times_label">Daily Sync Times</string>
     <string name="daily_times_empty">No daily sync times added yet.</string>
-    <string name="daily_times_add_button">Add Time</string>
+    <string name="daily_times_next_badge">Next</string>
+    <string name="daily_times_add_button">Add sync time</string>
     <string name="daily_times_limit_reached">Maximum 12 daily sync times reached</string>
     <string name="daily_times_doze_note">Background sync times are approximate under Android Doze and battery optimization.</string>
     <string name="daily_time_dialog_add_title">Add Sync Time</string>
@@ -131,9 +135,9 @@
     <string name="cd_remove_daily_time">Remove sync time %1$s</string>
     <string name="cd_switch_to_keyboard_input">Switch to keyboard input</string>
     <string name="cd_switch_to_clock_dial">Switch to clock dial</string>
-    <string name="wifi_only_title">Unmetered Network Only (Wi-Fi)</string>
-    <string name="wifi_only_subtitle_unmetered">Only run scheduled background syncs on unmetered / Wi-Fi networks</string>
-    <string name="wifi_only_subtitle_any">Run scheduled background syncs on any connected network</string>
+    <string name="wifi_only_title">Wi-Fi only</string>
+    <string name="wifi_only_subtitle_unmetered">Unmetered Wi-Fi only</string>
+    <string name="wifi_only_subtitle_any">Any connected network</string>
     <string name="settings_device_title">Device Identity</string>
     <string name="device_label_title">Device Label</string>
     <string name="device_label_placeholder">e.g. Pixel 9 Pro</string>

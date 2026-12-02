@@ -2,6 +2,7 @@ package me.azraftaohid.usagehook.ui.settings
 
 import android.os.Build
 import android.text.format.DateFormat
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -13,8 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.calculateEndPadding
@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -37,30 +38,22 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TimeInput
-import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
-import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,7 +63,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -82,22 +77,17 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.azraftaohid.usagehook.BuildConfig
 import me.azraftaohid.usagehook.R
-import me.azraftaohid.usagehook.data.DailySyncTime
-import me.azraftaohid.usagehook.data.SyncScheduleConfig
 import me.azraftaohid.usagehook.data.SyncScheduleMode
-import me.azraftaohid.usagehook.sync.DailyTimeValidationResult
-import me.azraftaohid.usagehook.sync.IntervalValidationResult
-import me.azraftaohid.usagehook.sync.ScheduleCalculator
 import me.azraftaohid.usagehook.ui.AppTab
-import me.azraftaohid.usagehook.ui.formatDailySyncTime
-import me.azraftaohid.usagehook.ui.formatIntervalMinutes
+import me.azraftaohid.usagehook.ui.formatHomeScheduleBadgeText
 import me.azraftaohid.usagehook.ui.formatNextScheduleTime
+import me.azraftaohid.usagehook.ui.formatSettingsSchedulePrimaryText
 import me.azraftaohid.usagehook.usage.UsagePermissionHelper
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -114,9 +104,7 @@ fun SettingsScreen(
     var showResetWatermarksDialog by rememberSaveable { mutableStateOf(false) }
     var showClearLogsDialog by rememberSaveable { mutableStateOf(false) }
     var showResetCredentialsDialog by rememberSaveable { mutableStateOf(false) }
-    var showCustomIntervalDialog by rememberSaveable { mutableStateOf(false) }
-    var showDailyTimeDialog by rememberSaveable { mutableStateOf(false) }
-    var editingDailyTimeMinutes by rememberSaveable { mutableStateOf<Int?>(null) }
+    var showScheduleSheet by rememberSaveable { mutableStateOf(false) }
     var is24Hour by remember { mutableStateOf(DateFormat.is24HourFormat(context)) }
 
     LifecycleResumeEffect(Unit) {
@@ -168,18 +156,7 @@ fun SettingsScreen(
                     uiState = uiState,
                     is24Hour = is24Hour,
                     onToggleAutoSync = { viewModel.setAutoSyncEnabled(it) },
-                    onSelectScheduleMode = { viewModel.setScheduleMode(it) },
-                    onSelectIntervalMinutes = { viewModel.setSyncIntervalMinutes(it) },
-                    onOpenCustomInterval = { showCustomIntervalDialog = true },
-                    onAddDailyTimeClick = {
-                        editingDailyTimeMinutes = null
-                        showDailyTimeDialog = true
-                    },
-                    onEditDailyTimeClick = { time ->
-                        editingDailyTimeMinutes = time.minutesOfDay
-                        showDailyTimeDialog = true
-                    },
-                    onRemoveDailyTime = { viewModel.removeDailySyncTime(it) },
+                    onOpenScheduleSheet = { showScheduleSheet = true },
                     onToggleWifiOnly = { viewModel.setWifiOnly(it) },
                     onOpenWebhooks = { onSelectTab(AppTab.WEBHOOKS) }
                 )
@@ -295,121 +272,71 @@ fun SettingsScreen(
         )
     }
 
-    if (showCustomIntervalDialog) {
-        CustomIntervalDialog(
-            initialIntervalMinutes = uiState.scheduleConfig.intervalMinutes,
-            onDismiss = { showCustomIntervalDialog = false },
-            onConfirm = { totalMinutes ->
-                val result = viewModel.setSyncIntervalMinutes(totalMinutes)
-                if (result is IntervalValidationResult.Valid) {
-                    showCustomIntervalDialog = false
-                }
-            }
-        )
-    }
-
-    if (showDailyTimeDialog) {
-        val editingTarget = editingDailyTimeMinutes?.let { minutes ->
-            DailySyncTime(hour = minutes / 60, minute = minutes % 60)
-        }
-        DailyTimePickerDialog(
-            existingTimes = uiState.scheduleConfig.scheduledTimes,
-            editingTarget = editingTarget,
+    if (showScheduleSheet) {
+        SyncScheduleSheet(
+            autoSyncEnabled = uiState.autoSyncEnabled,
+            scheduleConfig = uiState.scheduleConfig,
+            nextScheduledAtMs = uiState.nextScheduledAtMs,
             is24Hour = is24Hour,
-            onDismiss = {
-                showDailyTimeDialog = false
-                editingDailyTimeMinutes = null
-            },
-            onConfirm = { candidate ->
-                val result = viewModel.saveDailySyncTime(
+            onSelectScheduleMode = { viewModel.setScheduleMode(it) },
+            onSelectIntervalMinutes = { viewModel.setSyncIntervalMinutes(it) },
+            onSaveDailyTime = { candidate, editingTarget ->
+                viewModel.saveDailySyncTime(
                     candidate = candidate,
                     editingTarget = editingTarget
                 )
-                if (result == DailyTimeValidationResult.Valid) {
-                    showDailyTimeDialog = false
-                    editingDailyTimeMinutes = null
-                }
-            }
+            },
+            onRemoveDailyTime = { viewModel.removeDailySyncTime(it) },
+            onDismiss = { showScheduleSheet = false }
         )
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ScheduleSettingsCard(
     uiState: SettingsUiState,
     is24Hour: Boolean,
     onToggleAutoSync: (Boolean) -> Unit,
-    onSelectScheduleMode: (SyncScheduleMode) -> Unit,
-    onSelectIntervalMinutes: (Long) -> Unit,
-    onOpenCustomInterval: () -> Unit,
-    onAddDailyTimeClick: () -> Unit,
-    onEditDailyTimeClick: (DailySyncTime) -> Unit,
-    onRemoveDailyTime: (DailySyncTime) -> Unit,
+    onOpenScheduleSheet: () -> Unit,
     onToggleWifiOnly: (Boolean) -> Unit,
     onOpenWebhooks: () -> Unit
 ) {
+    val badgeContainerColor = when {
+        !uiState.autoSyncEnabled -> MaterialTheme.colorScheme.surfaceContainerHigh
+        uiState.hasNoScheduledTimes -> MaterialTheme.colorScheme.tertiaryContainer
+        else -> MaterialTheme.colorScheme.primaryContainer
+    }
+    val badgeContentColor = when {
+        !uiState.autoSyncEnabled -> MaterialTheme.colorScheme.onSurfaceVariant
+        uiState.hasNoScheduledTimes -> MaterialTheme.colorScheme.onTertiaryContainer
+        else -> MaterialTheme.colorScheme.onPrimaryContainer
+    }
+
     SettingsCardContainer(
         title = stringResource(R.string.settings_schedule_title),
-        modifier = Modifier.testTag("settings_schedule_card")
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+        headerEnd = {
+            Surface(
+                shape = CircleShape,
+                color = badgeContainerColor,
+                contentColor = badgeContentColor,
+                modifier = Modifier.testTag("settings_schedule_status_badge")
             ) {
                 Text(
-                    text = stringResource(R.string.auto_sync_title),
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = stringResource(R.string.auto_sync_subtitle),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = formatHomeScheduleBadgeText(
+                        autoSyncEnabled = uiState.autoSyncEnabled,
+                        config = uiState.scheduleConfig,
+                        is24Hour = is24Hour
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
-            Switch(
-                checked = uiState.autoSyncEnabled,
-                onCheckedChange = onToggleAutoSync,
-                modifier = Modifier.testTag("settings_auto_sync_switch")
-            )
-        }
-
-        val scheduleStatusText = when {
-            !uiState.autoSyncEnabled -> stringResource(R.string.status_next_paused)
-            uiState.hasNoScheduledTimes -> stringResource(R.string.status_next_add_times)
-            uiState.nextScheduledAtMs != null -> stringResource(
-                R.string.status_next_scheduled,
-                formatNextScheduleTime(uiState.nextScheduledAtMs, is24Hour = is24Hour)
-            )
-            else -> stringResource(R.string.status_next_pending)
-        }
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_schedule),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(16.dp)
-            )
-            Text(
-                text = scheduleStatusText,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-
+        },
+        modifier = Modifier.testTag("settings_schedule_card")
+    ) {
         AnimatedVisibility(
             visible = uiState.autoSyncEnabled && uiState.hasNoScheduledTimes,
             enter = fadeIn() + expandVertically(),
@@ -421,6 +348,8 @@ private fun ScheduleSettingsCard(
                 contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.small)
+                    .clickable(role = Role.Button, onClick = onOpenScheduleSheet)
                     .testTag("settings_no_scheduled_times_hint")
             ) {
                 Row(
@@ -438,6 +367,11 @@ private fun ScheduleSettingsCard(
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.weight(1f)
                     )
+                    Icon(
+                        painter = painterResource(R.drawable.ic_chevron_right),
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
             }
         }
@@ -454,7 +388,7 @@ private fun ScheduleSettingsCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(MaterialTheme.shapes.small)
-                    .clickable(onClick = onOpenWebhooks)
+                    .clickable(role = Role.Button, onClick = onOpenWebhooks)
                     .testTag("settings_no_webhooks_hint")
             ) {
                 Row(
@@ -481,431 +415,184 @@ private fun ScheduleSettingsCard(
             }
         }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = stringResource(R.string.schedule_mode_label),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+        val autoSyncStatusSubtitle = when {
+            !uiState.autoSyncEnabled -> stringResource(R.string.status_next_paused)
+            uiState.hasNoScheduledTimes -> stringResource(R.string.status_next_add_times)
+            uiState.nextScheduledAtMs != null -> stringResource(
+                R.string.status_next_scheduled,
+                formatNextScheduleTime(uiState.nextScheduledAtMs, is24Hour = is24Hour)
             )
-
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                SegmentedButton(
-                    selected = uiState.scheduleConfig.mode == SyncScheduleMode.INTERVAL,
-                    onClick = { onSelectScheduleMode(SyncScheduleMode.INTERVAL) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                    icon = {},
-                    modifier = Modifier.testTag("settings_mode_interval")
-                ) {
-                    Text(
-                        text = stringResource(R.string.schedule_mode_interval),
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1
-                    )
-                }
-                SegmentedButton(
-                    selected = uiState.scheduleConfig.mode == SyncScheduleMode.DAILY_TIMES,
-                    onClick = { onSelectScheduleMode(SyncScheduleMode.DAILY_TIMES) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                    icon = {},
-                    modifier = Modifier.testTag("settings_mode_daily_times")
-                ) {
-                    Text(
-                        text = stringResource(R.string.schedule_mode_daily_times),
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1
-                    )
-                }
-            }
+            else -> stringResource(R.string.status_next_pending)
         }
 
-        when (uiState.scheduleConfig.mode) {
-            SyncScheduleMode.INTERVAL -> {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = stringResource(R.string.interval_label),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    val presets = SyncScheduleConfig.INTERVAL_PRESET_MINUTES
-                    val currentMinutes = uiState.scheduleConfig.intervalMinutes
-                    val isCustomSelected = currentMinutes !in presets
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        presets.forEach { minutes ->
-                            val label = formatIntervalMinutes(minutes)
-                            FilterChip(
-                                selected = currentMinutes == minutes,
-                                onClick = { onSelectIntervalMinutes(minutes) },
-                                label = { Text(label) },
-                                modifier = Modifier.testTag("settings_interval_$label")
-                            )
-                        }
-
-                        FilterChip(
-                            selected = isCustomSelected,
-                            onClick = onOpenCustomInterval,
-                            label = {
-                                Text(
-                                    if (isCustomSelected) {
-                                        stringResource(
-                                            R.string.interval_custom_chip_value,
-                                            formatIntervalMinutes(currentMinutes)
-                                        )
-                                    } else {
-                                        stringResource(R.string.interval_custom_chip)
-                                    }
-                                )
-                            },
-                            modifier = Modifier.testTag("settings_interval_custom")
-                        )
-                    }
-                }
-            }
-
-            SyncScheduleMode.DAILY_TIMES -> {
-                val scheduledTimes = uiState.scheduleConfig.scheduledTimes
-                val isLimitReached = scheduledTimes.size >= SyncScheduleConfig.MAX_DAILY_SYNC_TIMES
-
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = stringResource(R.string.daily_times_label),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    if (scheduledTimes.isEmpty()) {
-                        Text(
-                            text = stringResource(R.string.daily_times_empty),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            scheduledTimes.forEach { time ->
-                                val formatted = formatDailySyncTime(time, is24Hour = is24Hour)
-                                InputChip(
-                                    selected = false,
-                                    onClick = { onEditDailyTimeClick(time) },
-                                    label = { Text(formatted) },
-                                    trailingIcon = {
-                                        Box(
-                                            contentAlignment = Alignment.Center,
-                                            modifier = Modifier
-                                                .size(28.dp)
-                                                .clip(CircleShape)
-                                                .clickable(role = Role.Button) { onRemoveDailyTime(time) }
-                                                .testTag("settings_remove_time_${time.minutesOfDay}")
-                                        ) {
-                                            Icon(
-                                                painter = painterResource(R.drawable.ic_close),
-                                                contentDescription = stringResource(
-                                                    R.string.cd_remove_daily_time,
-                                                    formatted
-                                                ),
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    },
-                                    modifier = Modifier.testTag("settings_daily_time_${time.minutesOfDay}")
-                                )
-                            }
-                        }
-                    }
-
-                    FilledTonalButton(
-                        onClick = onAddDailyTimeClick,
-                        enabled = !isLimitReached,
-                        modifier = Modifier.testTag("settings_add_daily_time_button")
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_add),
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(stringResource(R.string.daily_times_add_button))
-                    }
-
-                    if (isLimitReached) {
-                        Text(
-                            text = stringResource(R.string.daily_times_limit_reached),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    Text(
-                        text = stringResource(R.string.daily_times_doze_note),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
+        val schedulePrimaryText = formatSettingsSchedulePrimaryText(
+            config = uiState.scheduleConfig,
+            is24Hour = is24Hour
+        )
+        val scheduleSecondaryText = when (uiState.scheduleConfig.mode) {
+            SyncScheduleMode.INTERVAL -> stringResource(R.string.settings_schedule_row_subtitle_interval)
+            SyncScheduleMode.DAILY_TIMES -> pluralStringResource(
+                R.plurals.settings_schedule_row_subtitle_daily,
+                uiState.scheduleConfig.scheduledTimes.size,
+                uiState.scheduleConfig.scheduledTimes.size
+            )
         }
+        val scheduleIconTint = when {
+            !uiState.autoSyncEnabled -> MaterialTheme.colorScheme.onSurfaceVariant
+            uiState.hasNoScheduledTimes -> MaterialTheme.colorScheme.tertiary
+            else -> MaterialTheme.colorScheme.primary
+        }
+        val pausedRowAlpha = if (uiState.autoSyncEnabled) 1f else 0.6f
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        Surface(
+            shape = MaterialTheme.shapes.small,
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(MaterialTheme.shapes.small)
         ) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = stringResource(R.string.wifi_only_title),
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface
+            Column {
+                SettingsToggleRow(
+                    iconRes = R.drawable.ic_sync,
+                    iconTint = if (uiState.autoSyncEnabled) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    title = stringResource(R.string.auto_sync_title),
+                    subtitle = autoSyncStatusSubtitle,
+                    checked = uiState.autoSyncEnabled,
+                    onCheckedChange = onToggleAutoSync,
+                    switchTag = "settings_auto_sync_switch"
                 )
-                Text(
-                    text = stringResource(
+
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable(role = Role.Button, onClick = onOpenScheduleSheet)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .alpha(pausedRowAlpha)
+                        .testTag("settings_schedule_row")
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_schedule),
+                        contentDescription = null,
+                        tint = scheduleIconTint,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = schedulePrimaryText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = scheduleSecondaryText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        painter = painterResource(R.drawable.ic_chevron_right),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                )
+
+                SettingsToggleRow(
+                    iconRes = R.drawable.ic_wifi,
+                    iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    title = stringResource(R.string.wifi_only_title),
+                    subtitle = stringResource(
                         if (uiState.wifiOnly) {
                             R.string.wifi_only_subtitle_unmetered
                         } else {
                             R.string.wifi_only_subtitle_any
                         }
                     ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    checked = uiState.wifiOnly,
+                    onCheckedChange = onToggleWifiOnly,
+                    switchTag = "settings_wifi_only_switch",
+                    contentAlpha = pausedRowAlpha
                 )
             }
-            Switch(
-                checked = uiState.wifiOnly,
-                onCheckedChange = onToggleWifiOnly,
-                modifier = Modifier.testTag("settings_wifi_only_switch")
+        }
+    }
+}
+
+@Composable
+private fun SettingsToggleRow(
+    @DrawableRes iconRes: Int,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    switchTag: String,
+    contentAlpha: Float = 1f
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .alpha(contentAlpha)
+    ) {
+        Icon(
+            painter = painterResource(iconRes),
+            contentDescription = null,
+            tint = iconTint,
+            modifier = Modifier.size(18.dp)
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
-    }
-}
-
-@Composable
-private fun CustomIntervalDialog(
-    initialIntervalMinutes: Long,
-    onDismiss: () -> Unit,
-    onConfirm: (Long) -> Unit
-) {
-    var hoursText by rememberSaveable { mutableStateOf((initialIntervalMinutes / 60L).toString()) }
-    var minutesText by rememberSaveable { mutableStateOf((initialIntervalMinutes % 60L).toString()) }
-
-    val hoursValue = hoursText.toLongOrNull() ?: 0L
-    val minutesValue = minutesText.toLongOrNull() ?: 0L
-    val totalMinutes = hoursValue * 60L + minutesValue
-
-    val errorMessage = when {
-        minutesValue > 59L -> stringResource(R.string.custom_interval_error_invalid_minutes)
-        else -> when (ScheduleCalculator.validateIntervalMinutes(totalMinutes)) {
-            is IntervalValidationResult.Valid -> null
-            IntervalValidationResult.TooShort -> stringResource(R.string.custom_interval_error_too_short)
-            IntervalValidationResult.TooLong -> stringResource(R.string.custom_interval_error_too_long)
-        }
-    }
-    val isValid = errorMessage == null
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.custom_interval_dialog_title)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    OutlinedTextField(
-                        value = hoursText,
-                        onValueChange = { input ->
-                            hoursText = input.filter(Char::isDigit).take(2)
-                        },
-                        label = { Text(stringResource(R.string.custom_interval_hours_label)) },
-                        singleLine = true,
-                        isError = !isValid && minutesValue <= 59L,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Number,
-                            imeAction = ImeAction.Next
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("custom_interval_hours_input")
-                    )
-
-                    OutlinedTextField(
-                        value = minutesText,
-                        onValueChange = { input ->
-                            minutesText = input.filter(Char::isDigit).take(2)
-                        },
-                        label = { Text(stringResource(R.string.custom_interval_minutes_label)) },
-                        singleLine = true,
-                        isError = !isValid,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Number,
-                            imeAction = ImeAction.Done
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onDone = {
-                                if (isValid) {
-                                    onConfirm(totalMinutes)
-                                }
-                            }
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("custom_interval_minutes_input")
-                    )
-                }
-
-                if (errorMessage != null) {
-                    Text(
-                        text = errorMessage,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.testTag("custom_interval_error_text")
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onConfirm(totalMinutes) },
-                enabled = isValid,
-                modifier = Modifier.testTag("custom_interval_save_button")
-            ) {
-                Text(stringResource(R.string.action_save))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel))
-            }
-        }
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun DailyTimePickerDialog(
-    existingTimes: List<DailySyncTime>,
-    editingTarget: DailySyncTime?,
-    is24Hour: Boolean,
-    onDismiss: () -> Unit,
-    onConfirm: (DailySyncTime) -> Unit
-) {
-    val initialTime = remember(existingTimes, editingTarget) {
-        editingTarget ?: ScheduleCalculator.suggestDefaultDailyTime(existingTimes)
-    }
-
-    val timePickerState = rememberTimePickerState(
-        initialHour = initialTime.hour,
-        initialMinute = initialTime.minute,
-        is24Hour = is24Hour
-    )
-    var useKeyboardInput by rememberSaveable { mutableStateOf(false) }
-
-    val candidate = DailySyncTime(hour = timePickerState.hour, minute = timePickerState.minute)
-    val validation = ScheduleCalculator.validateDailyTimeCandidate(
-        candidate = candidate,
-        existing = existingTimes,
-        editingTarget = editingTarget
-    )
-    val errorText = when (validation) {
-        DailyTimeValidationResult.Valid -> null
-        DailyTimeValidationResult.Duplicate -> stringResource(R.string.daily_time_error_duplicate)
-        DailyTimeValidationResult.MaxSlotsReached -> stringResource(R.string.daily_time_error_max_slots)
-        is DailyTimeValidationResult.TooClose -> stringResource(
-            R.string.daily_time_error_too_close,
-            formatDailySyncTime(validation.conflictingTime, is24Hour = is24Hour)
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(switchTag)
         )
     }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = stringResource(
-                        if (editingTarget != null) {
-                            R.string.daily_time_dialog_edit_title
-                        } else {
-                            R.string.daily_time_dialog_add_title
-                        }
-                    )
-                )
-                IconButton(
-                    onClick = { useKeyboardInput = !useKeyboardInput },
-                    modifier = Modifier.testTag("daily_time_toggle_input_mode")
-                ) {
-                    Icon(
-                        painter = painterResource(
-                            if (useKeyboardInput) R.drawable.ic_schedule else R.drawable.ic_keyboard
-                        ),
-                        contentDescription = stringResource(
-                            if (useKeyboardInput) {
-                                R.string.cd_switch_to_clock_dial
-                            } else {
-                                R.string.cd_switch_to_keyboard_input
-                            }
-                        )
-                    )
-                }
-            }
-        },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (useKeyboardInput) {
-                    TimeInput(state = timePickerState)
-                } else {
-                    TimePicker(state = timePickerState)
-                }
-
-                if (errorText != null) {
-                    Text(
-                        text = errorText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("daily_time_error_text")
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onConfirm(candidate) },
-                enabled = validation == DailyTimeValidationResult.Valid,
-                modifier = Modifier.testTag("daily_time_save_button")
-            ) {
-                Text(stringResource(R.string.action_save))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel))
-            }
-        }
-    )
 }
 
 @Composable
@@ -1352,7 +1039,8 @@ private fun AboutCard() {
 private fun SettingsCardContainer(
     title: String,
     modifier: Modifier = Modifier,
-    content: @Composable () -> Unit
+    headerEnd: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
 ) {
     OutlinedCard(
         shape = MaterialTheme.shapes.medium,
@@ -1366,11 +1054,21 @@ private fun SettingsCardContainer(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                headerEnd?.invoke()
+            }
             content()
         }
     }

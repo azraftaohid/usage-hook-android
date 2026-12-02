@@ -112,12 +112,30 @@ object ScheduleCalculator {
         times: List<DailySyncTime>,
         minLeadSeconds: Long = 60L
     ): Instant? {
+        return nextScheduledCandidate(now, zoneId, times, minLeadSeconds)?.first
+    }
+
+    fun nextScheduledSlot(
+        now: Instant,
+        zoneId: ZoneId,
+        times: List<DailySyncTime>,
+        minLeadSeconds: Long = 60L
+    ): DailySyncTime? {
+        return nextScheduledCandidate(now, zoneId, times, minLeadSeconds)?.second
+    }
+
+    private fun nextScheduledCandidate(
+        now: Instant,
+        zoneId: ZoneId,
+        times: List<DailySyncTime>,
+        minLeadSeconds: Long
+    ): Pair<Instant, DailySyncTime>? {
         if (times.isEmpty()) return null
         val normalized = normalizeDailyTimes(times)
         val cutoff = now.plusSeconds(minLeadSeconds.coerceAtLeast(0L))
         val today = now.atZone(zoneId).toLocalDate()
 
-        var earliest: Instant? = null
+        var earliest: Pair<Instant, DailySyncTime>? = null
         for (dayOffset in 0L..2L) {
             val date = today.plusDays(dayOffset)
             for (time in normalized) {
@@ -127,8 +145,8 @@ object ScheduleCalculator {
                     zoneId
                 ).toInstant()
                 if (candidateInstant.isAfter(cutoff)) {
-                    if (earliest == null || candidateInstant.isBefore(earliest)) {
-                        earliest = candidateInstant
+                    if (earliest == null || candidateInstant.isBefore(earliest.first)) {
+                        earliest = candidateInstant to time
                     }
                 }
             }
