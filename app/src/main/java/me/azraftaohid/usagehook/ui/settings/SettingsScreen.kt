@@ -1,6 +1,7 @@
 package me.azraftaohid.usagehook.ui.settings
 
 import android.os.Build
+import android.text.format.DateFormat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -12,6 +13,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.calculateEndPadding
@@ -34,9 +37,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
@@ -51,12 +56,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimeInput
+import androidx.compose.material3.TimePicker
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -69,16 +78,25 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import me.azraftaohid.usagehook.BuildConfig
 import me.azraftaohid.usagehook.R
-import me.azraftaohid.usagehook.data.SyncInterval
+import me.azraftaohid.usagehook.data.DailySyncTime
+import me.azraftaohid.usagehook.data.SyncScheduleConfig
+import me.azraftaohid.usagehook.data.SyncScheduleMode
+import me.azraftaohid.usagehook.sync.DailyTimeValidationResult
+import me.azraftaohid.usagehook.sync.IntervalValidationResult
+import me.azraftaohid.usagehook.sync.ScheduleCalculator
 import me.azraftaohid.usagehook.ui.AppTab
+import me.azraftaohid.usagehook.ui.formatDailySyncTime
+import me.azraftaohid.usagehook.ui.formatIntervalMinutes
 import me.azraftaohid.usagehook.ui.formatNextScheduleTime
 import me.azraftaohid.usagehook.usage.UsagePermissionHelper
 
@@ -96,8 +114,13 @@ fun SettingsScreen(
     var showResetWatermarksDialog by rememberSaveable { mutableStateOf(false) }
     var showClearLogsDialog by rememberSaveable { mutableStateOf(false) }
     var showResetCredentialsDialog by rememberSaveable { mutableStateOf(false) }
+    var showCustomIntervalDialog by rememberSaveable { mutableStateOf(false) }
+    var showDailyTimeDialog by rememberSaveable { mutableStateOf(false) }
+    var editingDailyTimeMinutes by rememberSaveable { mutableStateOf<Int?>(null) }
+    var is24Hour by remember { mutableStateOf(DateFormat.is24HourFormat(context)) }
 
     LifecycleResumeEffect(Unit) {
+        is24Hour = DateFormat.is24HourFormat(context)
         viewModel.refreshRuntimeState()
         onPauseOrDispose { }
     }
@@ -143,8 +166,20 @@ fun SettingsScreen(
             ) {
                 ScheduleSettingsCard(
                     uiState = uiState,
+                    is24Hour = is24Hour,
                     onToggleAutoSync = { viewModel.setAutoSyncEnabled(it) },
-                    onSelectInterval = { viewModel.setSyncInterval(it) },
+                    onSelectScheduleMode = { viewModel.setScheduleMode(it) },
+                    onSelectIntervalMinutes = { viewModel.setSyncIntervalMinutes(it) },
+                    onOpenCustomInterval = { showCustomIntervalDialog = true },
+                    onAddDailyTimeClick = {
+                        editingDailyTimeMinutes = null
+                        showDailyTimeDialog = true
+                    },
+                    onEditDailyTimeClick = { time ->
+                        editingDailyTimeMinutes = time.minutesOfDay
+                        showDailyTimeDialog = true
+                    },
+                    onRemoveDailyTime = { viewModel.removeDailySyncTime(it) },
                     onToggleWifiOnly = { viewModel.setWifiOnly(it) },
                     onOpenWebhooks = { onSelectTab(AppTab.WEBHOOKS) }
                 )
@@ -259,14 +294,58 @@ fun SettingsScreen(
             }
         )
     }
+
+    if (showCustomIntervalDialog) {
+        CustomIntervalDialog(
+            initialIntervalMinutes = uiState.scheduleConfig.intervalMinutes,
+            onDismiss = { showCustomIntervalDialog = false },
+            onConfirm = { totalMinutes ->
+                val result = viewModel.setSyncIntervalMinutes(totalMinutes)
+                if (result is IntervalValidationResult.Valid) {
+                    showCustomIntervalDialog = false
+                }
+            }
+        )
+    }
+
+    if (showDailyTimeDialog) {
+        val editingTarget = editingDailyTimeMinutes?.let { minutes ->
+            DailySyncTime(hour = minutes / 60, minute = minutes % 60)
+        }
+        DailyTimePickerDialog(
+            existingTimes = uiState.scheduleConfig.scheduledTimes,
+            editingTarget = editingTarget,
+            is24Hour = is24Hour,
+            onDismiss = {
+                showDailyTimeDialog = false
+                editingDailyTimeMinutes = null
+            },
+            onConfirm = { candidate ->
+                val result = viewModel.saveDailySyncTime(
+                    candidate = candidate,
+                    editingTarget = editingTarget
+                )
+                if (result == DailyTimeValidationResult.Valid) {
+                    showDailyTimeDialog = false
+                    editingDailyTimeMinutes = null
+                }
+            }
+        )
+    }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ScheduleSettingsCard(
     uiState: SettingsUiState,
+    is24Hour: Boolean,
     onToggleAutoSync: (Boolean) -> Unit,
-    onSelectInterval: (SyncInterval) -> Unit,
+    onSelectScheduleMode: (SyncScheduleMode) -> Unit,
+    onSelectIntervalMinutes: (Long) -> Unit,
+    onOpenCustomInterval: () -> Unit,
+    onAddDailyTimeClick: () -> Unit,
+    onEditDailyTimeClick: (DailySyncTime) -> Unit,
+    onRemoveDailyTime: (DailySyncTime) -> Unit,
     onToggleWifiOnly: (Boolean) -> Unit,
     onOpenWebhooks: () -> Unit
 ) {
@@ -306,9 +385,10 @@ private fun ScheduleSettingsCard(
 
         val scheduleStatusText = when {
             !uiState.autoSyncEnabled -> stringResource(R.string.status_next_paused)
+            uiState.hasNoScheduledTimes -> stringResource(R.string.status_next_add_times)
             uiState.nextScheduledAtMs != null -> stringResource(
                 R.string.status_next_scheduled,
-                formatNextScheduleTime(uiState.nextScheduledAtMs)
+                formatNextScheduleTime(uiState.nextScheduledAtMs, is24Hour = is24Hour)
             )
             else -> stringResource(R.string.status_next_pending)
         }
@@ -328,6 +408,38 @@ private fun ScheduleSettingsCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+
+        AnimatedVisibility(
+            visible = uiState.autoSyncEnabled && uiState.hasNoScheduledTimes,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
+        ) {
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_no_scheduled_times_hint")
+            ) {
+                Row(
+                    modifier = Modifier.padding(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_warning),
+                        contentDescription = stringResource(R.string.cd_warning_icon),
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.auto_sync_no_scheduled_times_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
         }
 
         AnimatedVisibility(
@@ -373,33 +485,174 @@ private fun ScheduleSettingsCard(
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = stringResource(R.string.interval_label),
+                text = stringResource(R.string.schedule_mode_label),
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            val intervals = SyncInterval.entries
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                intervals.forEachIndexed { index, interval ->
-                    SegmentedButton(
-                        selected = uiState.syncInterval == interval,
-                        onClick = { onSelectInterval(interval) },
-                        shape = SegmentedButtonDefaults.itemShape(
-                            index = index,
-                            count = intervals.size
-                        ),
-                        icon = {},
-                        modifier = Modifier.testTag("settings_interval_${interval.label}")
+                SegmentedButton(
+                    selected = uiState.scheduleConfig.mode == SyncScheduleMode.INTERVAL,
+                    onClick = { onSelectScheduleMode(SyncScheduleMode.INTERVAL) },
+                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                    icon = {},
+                    modifier = Modifier.testTag("settings_mode_interval")
+                ) {
+                    Text(
+                        text = stringResource(R.string.schedule_mode_interval),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1
+                    )
+                }
+                SegmentedButton(
+                    selected = uiState.scheduleConfig.mode == SyncScheduleMode.DAILY_TIMES,
+                    onClick = { onSelectScheduleMode(SyncScheduleMode.DAILY_TIMES) },
+                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                    icon = {},
+                    modifier = Modifier.testTag("settings_mode_daily_times")
+                ) {
+                    Text(
+                        text = stringResource(R.string.schedule_mode_daily_times),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
+        when (uiState.scheduleConfig.mode) {
+            SyncScheduleMode.INTERVAL -> {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.interval_label),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    val presets = SyncScheduleConfig.INTERVAL_PRESET_MINUTES
+                    val currentMinutes = uiState.scheduleConfig.intervalMinutes
+                    val isCustomSelected = currentMinutes !in presets
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
-                            text = interval.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1
+                        presets.forEach { minutes ->
+                            val label = formatIntervalMinutes(minutes)
+                            FilterChip(
+                                selected = currentMinutes == minutes,
+                                onClick = { onSelectIntervalMinutes(minutes) },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("settings_interval_$label")
+                            )
+                        }
+
+                        FilterChip(
+                            selected = isCustomSelected,
+                            onClick = onOpenCustomInterval,
+                            label = {
+                                Text(
+                                    if (isCustomSelected) {
+                                        stringResource(
+                                            R.string.interval_custom_chip_value,
+                                            formatIntervalMinutes(currentMinutes)
+                                        )
+                                    } else {
+                                        stringResource(R.string.interval_custom_chip)
+                                    }
+                                )
+                            },
+                            modifier = Modifier.testTag("settings_interval_custom")
                         )
                     }
                 }
             }
+
+            SyncScheduleMode.DAILY_TIMES -> {
+                val scheduledTimes = uiState.scheduleConfig.scheduledTimes
+                val isLimitReached = scheduledTimes.size >= SyncScheduleConfig.MAX_DAILY_SYNC_TIMES
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.daily_times_label),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    if (scheduledTimes.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.daily_times_empty),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            scheduledTimes.forEach { time ->
+                                val formatted = formatDailySyncTime(time, is24Hour = is24Hour)
+                                InputChip(
+                                    selected = false,
+                                    onClick = { onEditDailyTimeClick(time) },
+                                    label = { Text(formatted) },
+                                    trailingIcon = {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .clickable(role = Role.Button) { onRemoveDailyTime(time) }
+                                                .testTag("settings_remove_time_${time.minutesOfDay}")
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_close),
+                                                contentDescription = stringResource(
+                                                    R.string.cd_remove_daily_time,
+                                                    formatted
+                                                ),
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("settings_daily_time_${time.minutesOfDay}")
+                                )
+                            }
+                        }
+                    }
+
+                    FilledTonalButton(
+                        onClick = onAddDailyTimeClick,
+                        enabled = !isLimitReached,
+                        modifier = Modifier.testTag("settings_add_daily_time_button")
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_add),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(stringResource(R.string.daily_times_add_button))
+                    }
+
+                    if (isLimitReached) {
+                        Text(
+                            text = stringResource(R.string.daily_times_limit_reached),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Text(
+                        text = stringResource(R.string.daily_times_doze_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -437,6 +690,222 @@ private fun ScheduleSettingsCard(
             )
         }
     }
+}
+
+@Composable
+private fun CustomIntervalDialog(
+    initialIntervalMinutes: Long,
+    onDismiss: () -> Unit,
+    onConfirm: (Long) -> Unit
+) {
+    var hoursText by rememberSaveable { mutableStateOf((initialIntervalMinutes / 60L).toString()) }
+    var minutesText by rememberSaveable { mutableStateOf((initialIntervalMinutes % 60L).toString()) }
+
+    val hoursValue = hoursText.toLongOrNull() ?: 0L
+    val minutesValue = minutesText.toLongOrNull() ?: 0L
+    val totalMinutes = hoursValue * 60L + minutesValue
+
+    val errorMessage = when {
+        minutesValue > 59L -> stringResource(R.string.custom_interval_error_invalid_minutes)
+        else -> when (ScheduleCalculator.validateIntervalMinutes(totalMinutes)) {
+            is IntervalValidationResult.Valid -> null
+            IntervalValidationResult.TooShort -> stringResource(R.string.custom_interval_error_too_short)
+            IntervalValidationResult.TooLong -> stringResource(R.string.custom_interval_error_too_long)
+        }
+    }
+    val isValid = errorMessage == null
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.custom_interval_dialog_title)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    OutlinedTextField(
+                        value = hoursText,
+                        onValueChange = { input ->
+                            hoursText = input.filter(Char::isDigit).take(2)
+                        },
+                        label = { Text(stringResource(R.string.custom_interval_hours_label)) },
+                        singleLine = true,
+                        isError = !isValid && minutesValue <= 59L,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Next
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("custom_interval_hours_input")
+                    )
+
+                    OutlinedTextField(
+                        value = minutesText,
+                        onValueChange = { input ->
+                            minutesText = input.filter(Char::isDigit).take(2)
+                        },
+                        label = { Text(stringResource(R.string.custom_interval_minutes_label)) },
+                        singleLine = true,
+                        isError = !isValid,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                if (isValid) {
+                                    onConfirm(totalMinutes)
+                                }
+                            }
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("custom_interval_minutes_input")
+                    )
+                }
+
+                if (errorMessage != null) {
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("custom_interval_error_text")
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(totalMinutes) },
+                enabled = isValid,
+                modifier = Modifier.testTag("custom_interval_save_button")
+            ) {
+                Text(stringResource(R.string.action_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        }
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DailyTimePickerDialog(
+    existingTimes: List<DailySyncTime>,
+    editingTarget: DailySyncTime?,
+    is24Hour: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (DailySyncTime) -> Unit
+) {
+    val initialTime = remember(existingTimes, editingTarget) {
+        editingTarget ?: ScheduleCalculator.suggestDefaultDailyTime(existingTimes)
+    }
+
+    val timePickerState = rememberTimePickerState(
+        initialHour = initialTime.hour,
+        initialMinute = initialTime.minute,
+        is24Hour = is24Hour
+    )
+    var useKeyboardInput by rememberSaveable { mutableStateOf(false) }
+
+    val candidate = DailySyncTime(hour = timePickerState.hour, minute = timePickerState.minute)
+    val validation = ScheduleCalculator.validateDailyTimeCandidate(
+        candidate = candidate,
+        existing = existingTimes,
+        editingTarget = editingTarget
+    )
+    val errorText = when (validation) {
+        DailyTimeValidationResult.Valid -> null
+        DailyTimeValidationResult.Duplicate -> stringResource(R.string.daily_time_error_duplicate)
+        DailyTimeValidationResult.MaxSlotsReached -> stringResource(R.string.daily_time_error_max_slots)
+        is DailyTimeValidationResult.TooClose -> stringResource(
+            R.string.daily_time_error_too_close,
+            formatDailySyncTime(validation.conflictingTime, is24Hour = is24Hour)
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(
+                        if (editingTarget != null) {
+                            R.string.daily_time_dialog_edit_title
+                        } else {
+                            R.string.daily_time_dialog_add_title
+                        }
+                    )
+                )
+                IconButton(
+                    onClick = { useKeyboardInput = !useKeyboardInput },
+                    modifier = Modifier.testTag("daily_time_toggle_input_mode")
+                ) {
+                    Icon(
+                        painter = painterResource(
+                            if (useKeyboardInput) R.drawable.ic_schedule else R.drawable.ic_keyboard
+                        ),
+                        contentDescription = stringResource(
+                            if (useKeyboardInput) {
+                                R.string.cd_switch_to_clock_dial
+                            } else {
+                                R.string.cd_switch_to_keyboard_input
+                            }
+                        )
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (useKeyboardInput) {
+                    TimeInput(state = timePickerState)
+                } else {
+                    TimePicker(state = timePickerState)
+                }
+
+                if (errorText != null) {
+                    Text(
+                        text = errorText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("daily_time_error_text")
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(candidate) },
+                enabled = validation == DailyTimeValidationResult.Valid,
+                modifier = Modifier.testTag("daily_time_save_button")
+            ) {
+                Text(stringResource(R.string.action_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        }
+    )
 }
 
 @Composable

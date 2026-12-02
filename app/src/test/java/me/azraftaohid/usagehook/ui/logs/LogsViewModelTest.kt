@@ -16,10 +16,11 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import me.azraftaohid.usagehook.data.AppSettings
 import me.azraftaohid.usagehook.data.CustomHeader
+import me.azraftaohid.usagehook.data.DailySyncTime
 import me.azraftaohid.usagehook.data.DeliveryLogEntry
 import me.azraftaohid.usagehook.data.DeliveryOutcome
 import me.azraftaohid.usagehook.data.SettingsStore
-import me.azraftaohid.usagehook.data.SyncInterval
+import me.azraftaohid.usagehook.data.SyncScheduleMode
 import me.azraftaohid.usagehook.data.SyncTrigger
 import me.azraftaohid.usagehook.data.WebhookEndpoint
 import me.azraftaohid.usagehook.ui.formatByteSize
@@ -88,7 +89,11 @@ class LogsViewModelTest {
         override suspend fun resetCorruptedCredentials() = Unit
         override suspend fun setDeviceLabel(label: String) = Unit
         override suspend fun setAutoSyncEnabled(enabled: Boolean) = Unit
-        override suspend fun setSyncInterval(interval: SyncInterval) = Unit
+        override suspend fun setScheduleMode(mode: SyncScheduleMode) = Unit
+        override suspend fun setSyncIntervalMinutes(minutes: Long) = Unit
+        override suspend fun setScheduledTimes(times: List<DailySyncTime>) = Unit
+        override suspend fun upsertDailySyncTime(candidate: DailySyncTime, editingTarget: DailySyncTime?) = Unit
+        override suspend fun removeDailySyncTime(target: DailySyncTime) = Unit
         override suspend fun setWifiOnly(enabled: Boolean) = Unit
         override suspend fun setRetainSentPayloads(enabled: Boolean) = Unit
     }

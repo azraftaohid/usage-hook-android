@@ -70,7 +70,18 @@ interface SettingsStore {
 
     suspend fun setAutoSyncEnabled(enabled: Boolean)
 
-    suspend fun setSyncInterval(interval: SyncInterval)
+    suspend fun setScheduleMode(mode: SyncScheduleMode)
+
+    suspend fun setSyncIntervalMinutes(minutes: Long)
+
+    suspend fun setScheduledTimes(times: List<DailySyncTime>)
+
+    suspend fun upsertDailySyncTime(
+        candidate: DailySyncTime,
+        editingTarget: DailySyncTime? = null
+    )
+
+    suspend fun removeDailySyncTime(target: DailySyncTime)
 
     suspend fun setWifiOnly(enabled: Boolean)
 
@@ -323,9 +334,57 @@ class SettingsRepository(
         }
     }
 
-    override suspend fun setSyncInterval(interval: SyncInterval) {
+    override suspend fun setScheduleMode(mode: SyncScheduleMode) {
         dataStore.edit { prefs ->
-            prefs[KEY_SYNC_INTERVAL_HOURS] = interval.hours
+            prefs[KEY_SYNC_SCHEDULE_MODE] = mode.name
+        }
+    }
+
+    override suspend fun setSyncIntervalMinutes(minutes: Long) {
+        val coerced = minutes.coerceIn(
+            SyncScheduleConfig.MIN_INTERVAL_MINUTES,
+            SyncScheduleConfig.MAX_INTERVAL_MINUTES
+        )
+        dataStore.edit { prefs ->
+            prefs[KEY_SYNC_INTERVAL_MINUTES] = coerced
+        }
+    }
+
+    override suspend fun setScheduledTimes(times: List<DailySyncTime>) {
+        val normalized = SyncScheduleConfig.normalizeDailyTimes(times)
+            .take(SyncScheduleConfig.MAX_DAILY_SYNC_TIMES)
+        dataStore.edit { prefs ->
+            prefs[KEY_SYNC_SCHEDULED_TIMES] = json.encodeToString(normalized)
+        }
+    }
+
+    override suspend fun upsertDailySyncTime(
+        candidate: DailySyncTime,
+        editingTarget: DailySyncTime?
+    ) {
+        dataStore.edit { prefs ->
+            val existing = decodeScheduledTimes(prefs[KEY_SYNC_SCHEDULED_TIMES])
+            val updated = buildList {
+                addAll(
+                    if (editingTarget != null) {
+                        existing.filterNot { it == editingTarget }
+                    } else {
+                        existing
+                    }
+                )
+                add(candidate)
+            }
+            val normalized = SyncScheduleConfig.normalizeDailyTimes(updated)
+                .take(SyncScheduleConfig.MAX_DAILY_SYNC_TIMES)
+            prefs[KEY_SYNC_SCHEDULED_TIMES] = json.encodeToString(normalized)
+        }
+    }
+
+    override suspend fun removeDailySyncTime(target: DailySyncTime) {
+        dataStore.edit { prefs ->
+            val existing = decodeScheduledTimes(prefs[KEY_SYNC_SCHEDULED_TIMES])
+            val updated = existing.filterNot { it == target }
+            prefs[KEY_SYNC_SCHEDULED_TIMES] = json.encodeToString(updated)
         }
     }
 
@@ -432,7 +491,15 @@ class SettingsRepository(
 
         val deviceId = prefs[KEY_DEVICE_ID].orEmpty()
         val deviceLabel = prefs[KEY_DEVICE_LABEL]?.ifBlank { defaultDeviceLabel } ?: defaultDeviceLabel
-        val intervalHours = prefs[KEY_SYNC_INTERVAL_HOURS] ?: SyncInterval.DEFAULT.hours
+        val scheduleMode = decodeScheduleMode(prefs[KEY_SYNC_SCHEDULE_MODE])
+        val intervalMinutes = (
+            prefs[KEY_SYNC_INTERVAL_MINUTES]
+                ?: ((prefs[KEY_SYNC_INTERVAL_HOURS] ?: 1L) * 60L)
+            ).coerceIn(
+            SyncScheduleConfig.MIN_INTERVAL_MINUTES,
+            SyncScheduleConfig.MAX_INTERVAL_MINUTES
+        )
+        val scheduledTimes = decodeScheduledTimes(prefs[KEY_SYNC_SCHEDULED_TIMES])
 
         return AppSettings(
             webhooks = webhooks,
@@ -440,11 +507,29 @@ class SettingsRepository(
             deviceId = deviceId,
             deviceLabel = deviceLabel,
             autoSyncEnabled = prefs[KEY_AUTO_SYNC_ENABLED] ?: false,
-            syncInterval = SyncInterval.fromHours(intervalHours),
+            scheduleConfig = SyncScheduleConfig(
+                mode = scheduleMode,
+                intervalMinutes = intervalMinutes,
+                scheduledTimes = scheduledTimes
+            ),
             wifiOnly = prefs[KEY_WIFI_ONLY] ?: false,
             retainSentPayloads = prefs[KEY_RETAIN_SENT_PAYLOADS] ?: true,
             deliveryLogs = decodeDeliveryLogs(prefs[KEY_DELIVERY_LOGS])
         )
+    }
+
+    private fun decodeScheduleMode(raw: String?): SyncScheduleMode {
+        if (raw.isNullOrBlank()) return SyncScheduleMode.INTERVAL
+        return runCatching { SyncScheduleMode.valueOf(raw) }.getOrDefault(SyncScheduleMode.INTERVAL)
+    }
+
+    private fun decodeScheduledTimes(raw: String?): List<DailySyncTime> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            SyncScheduleConfig.normalizeDailyTimes(
+                json.decodeFromString<List<DailySyncTime>>(raw)
+            ).take(SyncScheduleConfig.MAX_DAILY_SYNC_TIMES)
+        }.getOrDefault(emptyList())
     }
 
     private suspend fun clearUnreadableCredentials() {
@@ -474,6 +559,9 @@ class SettingsRepository(
         private val KEY_DEVICE_LABEL = stringPreferencesKey("device_label")
         private val KEY_AUTO_SYNC_ENABLED = booleanPreferencesKey("auto_sync_enabled")
         private val KEY_SYNC_INTERVAL_HOURS = longPreferencesKey("sync_interval_hours")
+        private val KEY_SYNC_SCHEDULE_MODE = stringPreferencesKey("sync_schedule_mode")
+        private val KEY_SYNC_INTERVAL_MINUTES = longPreferencesKey("sync_interval_minutes")
+        private val KEY_SYNC_SCHEDULED_TIMES = stringPreferencesKey("sync_scheduled_times")
         private val KEY_WIFI_ONLY = booleanPreferencesKey("wifi_only")
         private val KEY_RETAIN_SENT_PAYLOADS = booleanPreferencesKey("retain_sent_payloads")
         private val KEY_DELIVERY_LOGS = stringPreferencesKey("delivery_logs")

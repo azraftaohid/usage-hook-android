@@ -1,7 +1,11 @@
 package me.azraftaohid.usagehook.ui
 
+import me.azraftaohid.usagehook.data.DailySyncTime
+import me.azraftaohid.usagehook.data.SyncScheduleConfig
+import me.azraftaohid.usagehook.data.SyncScheduleMode
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.TextStyle
@@ -39,16 +43,18 @@ internal fun formatExactTimestamp(
 
 internal fun formatNextScheduleTime(
     nextScheduledAtMs: Long,
-    zone: ZoneId = ZoneId.systemDefault()
+    is24Hour: Boolean = true,
+    zone: ZoneId = ZoneId.systemDefault(),
+    locale: Locale = Locale.getDefault()
 ): String {
     val scheduled = Instant.ofEpochMilli(nextScheduledAtMs).atZone(zone)
     val today = LocalDate.now(zone)
-    val formatter = if (scheduled.toLocalDate() == today) {
-        DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
+    val pattern = if (scheduled.toLocalDate() == today) {
+        if (is24Hour) "HH:mm" else "h:mm a"
     } else {
-        DateTimeFormatter.ofPattern("MMM d, HH:mm", Locale.getDefault())
+        if (is24Hour) "MMM d, HH:mm" else "MMM d, h:mm a"
     }
-    return scheduled.format(formatter)
+    return scheduled.format(DateTimeFormatter.ofPattern(pattern, locale))
 }
 
 internal fun formatDuration(durationMs: Long): String {
@@ -136,5 +142,68 @@ internal fun formatByteSize(
         safeBytes < 1024 -> "$safeBytes B"
         safeBytes < 1024 * 1024 -> String.format(locale, "%.1f KB", safeBytes / 1024.0)
         else -> String.format(locale, "%.1f MB", safeBytes / (1024.0 * 1024.0))
+    }
+}
+
+internal fun formatIntervalMinutes(minutes: Long): String {
+    val safeMinutes = minutes.coerceAtLeast(1L)
+    val hours = safeMinutes / 60L
+    val remMinutes = safeMinutes % 60L
+    return when {
+        hours == 0L -> "${remMinutes}m"
+        remMinutes == 0L -> "${hours}h"
+        else -> "${hours}h ${remMinutes}m"
+    }
+}
+
+internal fun formatDailySyncTime(
+    time: DailySyncTime,
+    is24Hour: Boolean,
+    locale: Locale = Locale.getDefault()
+): String {
+    val pattern = if (is24Hour) "HH:mm" else "h:mm a"
+    return LocalTime.of(time.hour, time.minute)
+        .format(DateTimeFormatter.ofPattern(pattern, locale))
+}
+
+internal fun formatHomeScheduleBadgeText(
+    autoSyncEnabled: Boolean,
+    config: SyncScheduleConfig,
+    is24Hour: Boolean,
+    locale: Locale = Locale.getDefault()
+): String {
+    if (!autoSyncEnabled) return "Paused"
+    return when (config.mode) {
+        SyncScheduleMode.INTERVAL -> "Auto · ${formatIntervalMinutes(config.intervalMinutes)}"
+        SyncScheduleMode.DAILY_TIMES -> when (config.scheduledTimes.size) {
+            0 -> "Setup needed"
+            1 -> "Auto · ${formatDailySyncTime(config.scheduledTimes.first(), is24Hour, locale)}"
+            else -> "Auto · ${config.scheduledTimes.size}×/day"
+        }
+    }
+}
+
+internal fun formatHomeSchedulePrimaryText(
+    autoSyncEnabled: Boolean,
+    config: SyncScheduleConfig,
+    networkLabel: String,
+    is24Hour: Boolean,
+    locale: Locale = Locale.getDefault()
+): String {
+    if (!autoSyncEnabled) return "Auto-sync paused"
+    return when (config.mode) {
+        SyncScheduleMode.INTERVAL ->
+            "Every ${formatIntervalMinutes(config.intervalMinutes)} · $networkLabel"
+
+        SyncScheduleMode.DAILY_TIMES -> when (config.scheduledTimes.size) {
+            0 -> "No sync times set"
+            1, 2 -> {
+                val formatted = config.scheduledTimes.joinToString(", ") { time ->
+                    formatDailySyncTime(time, is24Hour, locale)
+                }
+                "Daily at $formatted · $networkLabel"
+            }
+            else -> "Daily (${config.scheduledTimes.size} times) · $networkLabel"
+        }
     }
 }

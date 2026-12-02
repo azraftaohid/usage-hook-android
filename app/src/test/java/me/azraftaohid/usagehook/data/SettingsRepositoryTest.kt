@@ -2,6 +2,7 @@ package me.azraftaohid.usagehook.data
 
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -315,7 +316,7 @@ class SettingsRepositoryTest {
             )
 
             repo.setDeviceLabel("My Phone")
-            repo.setSyncInterval(SyncInterval.SIX_HOURS)
+            repo.setSyncIntervalMinutes(360L)
             repo.setWifiOnly(true)
             repo.upsertWebhook(
                 name = "Saved Hook",
@@ -329,7 +330,7 @@ class SettingsRepositoryTest {
             assertTrue(corrupted.credentialsCorrupted)
             assertTrue(corrupted.webhooks.isEmpty())
             assertEquals("My Phone", corrupted.deviceLabel)
-            assertEquals(SyncInterval.SIX_HOURS, corrupted.syncInterval)
+            assertEquals(360L, corrupted.scheduleConfig.intervalMinutes)
             assertTrue(corrupted.wifiOnly)
 
             cipher.decryptFailure = null
@@ -568,6 +569,139 @@ class SettingsRepositoryTest {
             .map { it.name.removeSuffix(FilePayloadStore.FILE_SUFFIX) }
             .toSet()
         assertEquals(storedIdsInPrefs, filesOnDisk)
+    }
+
+    @Test
+    fun `migrates legacy sync_interval_hours lazily when sync_interval_minutes is absent`() = runTest {
+        val file = File(tempFolder.newFolder(), "settings_legacy_interval.preferences_pb")
+        val dataStore = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+
+        dataStore.edit { prefs ->
+            prefs[longPreferencesKey("sync_interval_hours")] = 6L
+        }
+
+        val repo = SettingsRepository(
+            dataStore = dataStore,
+            cipher = AesGcmFakeCipher(),
+            json = json,
+            defaultDeviceLabel = "Pixel Test"
+        )
+
+        val migrated = repo.settingsFlow.first()
+        assertEquals(SyncScheduleMode.INTERVAL, migrated.scheduleConfig.mode)
+        assertEquals(360L, migrated.scheduleConfig.intervalMinutes)
+        assertTrue(migrated.scheduleConfig.scheduledTimes.isEmpty())
+
+        // Once sync_interval_minutes is explicitly written, it takes precedence over legacy hours
+        repo.setSyncIntervalMinutes(40L)
+        assertEquals(40L, repo.settingsFlow.first().scheduleConfig.intervalMinutes)
+    }
+
+    @Test
+    fun `persists schedule mode, custom intervalMinutes, and sorted scheduledTimes independently across mode switches`() = runTest {
+        val file = File(tempFolder.newFolder(), "settings_flexible_schedule.preferences_pb")
+        val dataStore = PreferenceDataStoreFactory.create(scope = backgroundScope) { file }
+        val repo = SettingsRepository(
+            dataStore = dataStore,
+            cipher = AesGcmFakeCipher(),
+            json = json,
+            defaultDeviceLabel = "Pixel Test"
+        )
+
+        // Default values
+        val initial = repo.settingsFlow.first()
+        assertEquals(SyncScheduleMode.INTERVAL, initial.scheduleConfig.mode)
+        assertEquals(SyncScheduleConfig.DEFAULT_INTERVAL_MINUTES, initial.scheduleConfig.intervalMinutes)
+        assertTrue(initial.scheduleConfig.scheduledTimes.isEmpty())
+
+        // Custom interval values (40m, then 280m)
+        repo.setSyncIntervalMinutes(40L)
+        assertEquals(40L, repo.settingsFlow.first().scheduleConfig.intervalMinutes)
+        repo.setSyncIntervalMinutes(280L)
+        assertEquals(280L, repo.settingsFlow.first().scheduleConfig.intervalMinutes)
+
+        // Unsorted + duplicate daily times are persisted normalized and sorted
+        repo.setScheduledTimes(
+            listOf(
+                DailySyncTime(21, 30),
+                DailySyncTime(8, 0),
+                DailySyncTime(14, 15),
+                DailySyncTime(8, 0)
+            )
+        )
+        val expectedTimes = listOf(
+            DailySyncTime(8, 0),
+            DailySyncTime(14, 15),
+            DailySyncTime(21, 30)
+        )
+
+        // Switching to DAILY_TIMES preserves intervalMinutes
+        repo.setScheduleMode(SyncScheduleMode.DAILY_TIMES)
+        val inDailyMode = repo.settingsFlow.first()
+        assertEquals(SyncScheduleMode.DAILY_TIMES, inDailyMode.scheduleConfig.mode)
+        assertEquals(280L, inDailyMode.scheduleConfig.intervalMinutes)
+        assertEquals(expectedTimes, inDailyMode.scheduleConfig.scheduledTimes)
+
+        // Switching back to INTERVAL preserves scheduledTimes
+        repo.setScheduleMode(SyncScheduleMode.INTERVAL)
+        val backInIntervalMode = repo.settingsFlow.first()
+        assertEquals(SyncScheduleMode.INTERVAL, backInIntervalMode.scheduleConfig.mode)
+        assertEquals(280L, backInIntervalMode.scheduleConfig.intervalMinutes)
+        assertEquals(expectedTimes, backInIntervalMode.scheduleConfig.scheduledTimes)
+
+        // Malformed persisted mode and scheduled times fall back safely without throwing
+        dataStore.edit { prefs ->
+            prefs[stringPreferencesKey("sync_schedule_mode")] = "INVALID_MODE"
+            prefs[stringPreferencesKey("sync_scheduled_times")] = """[{"hour":99,"minute":0}]"""
+        }
+        val recovered = repo.settingsFlow.first()
+        assertEquals(SyncScheduleMode.INTERVAL, recovered.scheduleConfig.mode)
+        assertTrue(recovered.scheduleConfig.scheduledTimes.isEmpty())
+        assertEquals(280L, recovered.scheduleConfig.intervalMinutes)
+    }
+
+    @Test
+    fun `concurrent upsertDailySyncTime and removeDailySyncTime do not lose updates`() = runBlocking {
+        val file = File(tempFolder.newFolder(), "settings_concurrent_daily_times.preferences_pb")
+        val dataStore = PreferenceDataStoreFactory.create { file }
+        val repo = SettingsRepository(
+            dataStore = dataStore,
+            cipher = AesGcmFakeCipher(),
+            json = json,
+            defaultDeviceLabel = "Pixel Test"
+        )
+
+        // Seed 4 slots that will be concurrently removed while 6 new slots are concurrently upserted
+        val toRemove = listOf(
+            DailySyncTime(1, 0),
+            DailySyncTime(3, 0),
+            DailySyncTime(5, 0),
+            DailySyncTime(7, 0)
+        )
+        val toKeep = listOf(
+            DailySyncTime(9, 0),
+            DailySyncTime(11, 0)
+        )
+        val toAdd = listOf(
+            DailySyncTime(13, 0),
+            DailySyncTime(15, 0),
+            DailySyncTime(17, 0),
+            DailySyncTime(19, 0),
+            DailySyncTime(21, 0),
+            DailySyncTime(23, 0)
+        )
+        repo.setScheduledTimes(toRemove + toKeep)
+
+        val removeJobs = toRemove.map { slot ->
+            async(Dispatchers.Default) { repo.removeDailySyncTime(slot) }
+        }
+        val addJobs = toAdd.map { slot ->
+            async(Dispatchers.Default) { repo.upsertDailySyncTime(slot) }
+        }
+        (removeJobs + addJobs).awaitAll()
+
+        val finalTimes = repo.settingsFlow.first().scheduleConfig.scheduledTimes
+        assertEquals((toKeep + toAdd).sorted(), finalTimes)
     }
 
     private fun sampleLog(

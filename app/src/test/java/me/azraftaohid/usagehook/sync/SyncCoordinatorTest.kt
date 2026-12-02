@@ -16,11 +16,12 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import me.azraftaohid.usagehook.data.AppSettings
 import me.azraftaohid.usagehook.data.CustomHeader
+import me.azraftaohid.usagehook.data.DailySyncTime
 import me.azraftaohid.usagehook.data.DeliveryLogEntry
 import me.azraftaohid.usagehook.data.DeliveryOutcome
 import me.azraftaohid.usagehook.data.SettingsRepository
 import me.azraftaohid.usagehook.data.SettingsStore
-import me.azraftaohid.usagehook.data.SyncInterval
+import me.azraftaohid.usagehook.data.SyncScheduleMode
 import me.azraftaohid.usagehook.data.SyncTrigger
 import me.azraftaohid.usagehook.data.WebhookEndpoint
 import me.azraftaohid.usagehook.usage.AppUsageSummary
@@ -173,8 +174,32 @@ class SyncCoordinatorTest {
             state.value = state.value.copy(autoSyncEnabled = enabled)
         }
 
-        override suspend fun setSyncInterval(interval: SyncInterval) {
-            state.value = state.value.copy(syncInterval = interval)
+        override suspend fun setScheduleMode(mode: SyncScheduleMode) {
+            state.value = state.value.copy(
+                scheduleConfig = state.value.scheduleConfig.copy(mode = mode)
+            )
+        }
+
+        override suspend fun setSyncIntervalMinutes(minutes: Long) {
+            state.value = state.value.copy(
+                scheduleConfig = state.value.scheduleConfig.copy(intervalMinutes = minutes)
+            )
+        }
+
+        override suspend fun setScheduledTimes(times: List<DailySyncTime>) {
+            state.value = state.value.copy(
+                scheduleConfig = state.value.scheduleConfig.copy(scheduledTimes = times)
+            )
+        }
+
+        override suspend fun upsertDailySyncTime(candidate: DailySyncTime, editingTarget: DailySyncTime?) {
+            val current = state.value.scheduleConfig.scheduledTimes
+            val updated = (if (editingTarget != null) current.filterNot { it == editingTarget } else current) + candidate
+            setScheduledTimes(updated.distinct().sorted())
+        }
+
+        override suspend fun removeDailySyncTime(target: DailySyncTime) {
+            setScheduledTimes(state.value.scheduleConfig.scheduledTimes.filterNot { it == target })
         }
 
         override suspend fun setWifiOnly(enabled: Boolean) {

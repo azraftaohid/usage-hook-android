@@ -67,7 +67,10 @@ class UsageHookApp : Application() {
         super.onCreate()
         container = AppContainer(this)
         container.applicationScope.launch {
-            container.settingsRepository.ensureInitialized()
+            runCatching {
+                val settings = container.settingsRepository.getCurrentSettings()
+                container.syncScheduler.reconcileOnStartup(settings)
+            }
         }
     }
 }

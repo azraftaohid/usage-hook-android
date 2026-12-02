@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import androidx.work.WorkInfo
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,11 +20,13 @@ import me.azraftaohid.usagehook.AppContainer
 import me.azraftaohid.usagehook.data.AppSettings
 import me.azraftaohid.usagehook.data.DeliveryLogEntry
 import me.azraftaohid.usagehook.data.SettingsStore
-import me.azraftaohid.usagehook.data.SyncInterval
+import me.azraftaohid.usagehook.data.SyncScheduleConfig
 import me.azraftaohid.usagehook.data.SyncTrigger
 import me.azraftaohid.usagehook.sync.ActiveSyncState
+import me.azraftaohid.usagehook.sync.ScheduleWorkSnapshot
 import me.azraftaohid.usagehook.sync.SyncCoordinator
 import me.azraftaohid.usagehook.sync.SyncScheduleController
+import me.azraftaohid.usagehook.sync.extractNextScheduledTimeMs
 import me.azraftaohid.usagehook.ui.logs.LogPayloadLoadState
 import me.azraftaohid.usagehook.ui.logs.loadDeliveryLogPayload
 import me.azraftaohid.usagehook.usage.DailyUsageSnapshot
@@ -38,7 +39,7 @@ data class HomeUiState(
     val hasUsagePermission: Boolean = false,
     val credentialsCorrupted: Boolean = false,
     val autoSyncEnabled: Boolean = false,
-    val syncInterval: SyncInterval = SyncInterval.DEFAULT,
+    val scheduleConfig: SyncScheduleConfig = SyncScheduleConfig(),
     val wifiOnly: Boolean = false,
     val nextScheduledAtMs: Long? = null,
     val enabledWebhooksCount: Int = 0,
@@ -57,6 +58,9 @@ data class HomeUiState(
 ) {
     val isAnySyncActive: Boolean
         get() = activeSyncState != null
+
+    val hasNoScheduledTimes: Boolean
+        get() = scheduleConfig.hasNoScheduledTimes
 
     val canSyncAll: Boolean
         get() = hasUsagePermission &&
@@ -96,11 +100,11 @@ class HomeViewModel(
 
     val uiState: StateFlow<HomeUiState> = combine(
         settingsRepository.settingsFlow,
-        syncScheduler.observeWorkInfo(),
+        syncScheduler.observeScheduleWork(),
         syncCoordinator.activeSyncState,
         ephemeralState
-    ) { settings, workInfo, activeSync, ephemeral ->
-        buildUiState(settings, workInfo, activeSync, ephemeral)
+    ) { settings, workSnapshot, activeSync, ephemeral ->
+        buildUiState(settings, workSnapshot, activeSync, ephemeral)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
@@ -273,21 +277,11 @@ class HomeViewModel(
 
     private fun buildUiState(
         settings: AppSettings,
-        workInfo: WorkInfo?,
+        workSnapshot: ScheduleWorkSnapshot,
         activeSync: ActiveSyncState?,
         ephemeral: HomeEphemeralState
     ): HomeUiState {
-        val nextScheduleMs = if (
-            settings.autoSyncEnabled &&
-            workInfo != null &&
-            workInfo.state == WorkInfo.State.ENQUEUED &&
-            workInfo.nextScheduleTimeMillis > 0L &&
-            workInfo.nextScheduleTimeMillis != Long.MAX_VALUE
-        ) {
-            workInfo.nextScheduleTimeMillis
-        } else {
-            null
-        }
+        val nextScheduleMs = extractNextScheduledTimeMs(settings, workSnapshot)
 
         val latestSyncAtMs = listOfNotNull(
             settings.deliveryLogs.firstOrNull()?.timestampMs,
@@ -298,7 +292,7 @@ class HomeViewModel(
             hasUsagePermission = ephemeral.hasUsagePermission,
             credentialsCorrupted = settings.credentialsCorrupted,
             autoSyncEnabled = settings.autoSyncEnabled,
-            syncInterval = settings.syncInterval,
+            scheduleConfig = settings.scheduleConfig,
             wifiOnly = settings.wifiOnly,
             nextScheduledAtMs = nextScheduleMs,
             enabledWebhooksCount = settings.webhooks.count { it.enabled },

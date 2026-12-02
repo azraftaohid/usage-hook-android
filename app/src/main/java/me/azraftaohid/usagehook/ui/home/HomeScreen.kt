@@ -1,6 +1,7 @@
 package me.azraftaohid.usagehook.ui.home
 
 import android.os.Build
+import android.text.format.DateFormat
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -47,6 +48,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -71,6 +73,8 @@ import me.azraftaohid.usagehook.data.DeliveryLogEntry
 import me.azraftaohid.usagehook.data.DeliveryOutcome
 import me.azraftaohid.usagehook.ui.AppTab
 import me.azraftaohid.usagehook.ui.formatDuration
+import me.azraftaohid.usagehook.ui.formatHomeScheduleBadgeText
+import me.azraftaohid.usagehook.ui.formatHomeSchedulePrimaryText
 import me.azraftaohid.usagehook.ui.formatNextScheduleTime
 import me.azraftaohid.usagehook.ui.formatRelativeTime
 import me.azraftaohid.usagehook.ui.logs.DeliveryLogDetailSheet
@@ -92,8 +96,10 @@ fun HomeScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val layoutDirection = LocalLayoutDirection.current
+    var is24Hour by remember { mutableStateOf(DateFormat.is24HourFormat(context)) }
 
     LifecycleResumeEffect(Unit) {
+        is24Hour = DateFormat.is24HourFormat(context)
         viewModel.refresh()
         onPauseOrDispose { }
     }
@@ -148,6 +154,7 @@ fun HomeScreen(
                 Box(modifier = Modifier.widthIn(max = 720.dp)) {
                     QuickActionsAndScheduleCard(
                         uiState = uiState,
+                        is24Hour = is24Hour,
                         onSyncAllNow = { viewModel.syncAllNow() },
                         onSelectTab = onSelectTab,
                         onAddWebhook = onAddWebhook
@@ -294,35 +301,36 @@ private fun UsagePermissionBanner(
 @Composable
 private fun QuickActionsAndScheduleCard(
     uiState: HomeUiState,
+    is24Hour: Boolean,
     onSyncAllNow: () -> Unit,
     onSelectTab: (AppTab) -> Unit,
     onAddWebhook: () -> Unit
 ) {
+    val badgeContainerColor = when {
+        !uiState.autoSyncEnabled -> MaterialTheme.colorScheme.surfaceContainerHigh
+        uiState.hasNoScheduledTimes -> MaterialTheme.colorScheme.tertiaryContainer
+        else -> MaterialTheme.colorScheme.primaryContainer
+    }
+    val badgeContentColor = when {
+        !uiState.autoSyncEnabled -> MaterialTheme.colorScheme.onSurfaceVariant
+        uiState.hasNoScheduledTimes -> MaterialTheme.colorScheme.onTertiaryContainer
+        else -> MaterialTheme.colorScheme.onPrimaryContainer
+    }
+
     HomeCardContainer(
         title = stringResource(R.string.home_sync_card_title),
         headerEnd = {
             Surface(
                 shape = CircleShape,
-                color = if (uiState.autoSyncEnabled) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerHigh
-                },
-                contentColor = if (uiState.autoSyncEnabled) {
-                    MaterialTheme.colorScheme.onPrimaryContainer
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                }
+                color = badgeContainerColor,
+                contentColor = badgeContentColor
             ) {
                 Text(
-                    text = if (uiState.autoSyncEnabled) {
-                        stringResource(
-                            R.string.home_schedule_enabled_badge,
-                            uiState.syncInterval.label
-                        )
-                    } else {
-                        stringResource(R.string.home_schedule_paused_badge)
-                    },
+                    text = formatHomeScheduleBadgeText(
+                        autoSyncEnabled = uiState.autoSyncEnabled,
+                        config = uiState.scheduleConfig,
+                        is24Hour = is24Hour
+                    ),
                     style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                 )
@@ -367,27 +375,26 @@ private fun QuickActionsAndScheduleCard(
                 R.string.home_network_any
             }
         )
-        val schedulePrimary = if (uiState.autoSyncEnabled) {
-            stringResource(
-                R.string.home_sync_schedule_active,
-                uiState.syncInterval.label,
-                networkLabel
-            )
-        } else {
-            stringResource(R.string.home_sync_schedule_paused)
-        }
+        val schedulePrimary = formatHomeSchedulePrimaryText(
+            autoSyncEnabled = uiState.autoSyncEnabled,
+            config = uiState.scheduleConfig,
+            networkLabel = networkLabel,
+            is24Hour = is24Hour
+        )
         val scheduleSecondary = when {
+            uiState.autoSyncEnabled && uiState.hasNoScheduledTimes ->
+                stringResource(R.string.home_sync_schedule_add_times_subtitle)
             uiState.autoSyncEnabled && uiState.nextScheduledAtMs != null -> stringResource(
                 R.string.home_sync_next_run_format,
-                formatNextScheduleTime(uiState.nextScheduledAtMs)
+                formatNextScheduleTime(uiState.nextScheduledAtMs, is24Hour = is24Hour)
             )
             uiState.autoSyncEnabled -> stringResource(R.string.home_sync_next_run_pending)
             else -> stringResource(R.string.home_sync_schedule_paused_subtitle)
         }
-        val scheduleIconTint = if (uiState.autoSyncEnabled) {
-            MaterialTheme.colorScheme.primary
-        } else {
-            MaterialTheme.colorScheme.onSurfaceVariant
+        val scheduleIconTint = when {
+            !uiState.autoSyncEnabled -> MaterialTheme.colorScheme.onSurfaceVariant
+            uiState.hasNoScheduledTimes -> MaterialTheme.colorScheme.tertiary
+            else -> MaterialTheme.colorScheme.primary
         }
 
         val isEmptyWebhooks = !uiState.credentialsCorrupted && uiState.totalWebhooksCount == 0

@@ -3,18 +3,47 @@ package me.azraftaohid.usagehook.data
 import kotlinx.serialization.Serializable
 
 @Serializable
-enum class SyncInterval(val hours: Long, val label: String) {
-    ONE_HOUR(1L, "1h"),
-    THREE_HOURS(3L, "3h"),
-    SIX_HOURS(6L, "6h"),
-    TWELVE_HOURS(12L, "12h"),
-    TWENTY_FOUR_HOURS(24L, "24h");
+enum class SyncScheduleMode {
+    INTERVAL,
+    DAILY_TIMES
+}
+
+@Serializable
+data class DailySyncTime(
+    val hour: Int,
+    val minute: Int
+) : Comparable<DailySyncTime> {
+    init {
+        require(hour in 0..23) { "Hour must be in 0..23, got $hour" }
+        require(minute in 0..59) { "Minute must be in 0..59, got $minute" }
+    }
+
+    val minutesOfDay: Int
+        get() = hour * 60 + minute
+
+    override fun compareTo(other: DailySyncTime): Int {
+        return minutesOfDay.compareTo(other.minutesOfDay)
+    }
+}
+
+data class SyncScheduleConfig(
+    val mode: SyncScheduleMode = SyncScheduleMode.INTERVAL,
+    val intervalMinutes: Long = DEFAULT_INTERVAL_MINUTES,
+    val scheduledTimes: List<DailySyncTime> = emptyList()
+) {
+    val hasNoScheduledTimes: Boolean
+        get() = mode == SyncScheduleMode.DAILY_TIMES && scheduledTimes.isEmpty()
 
     companion object {
-        val DEFAULT: SyncInterval = ONE_HOUR
+        const val MIN_INTERVAL_MINUTES = 15L
+        const val MAX_INTERVAL_MINUTES = 24L * 60L
+        const val DEFAULT_INTERVAL_MINUTES = 60L
+        val INTERVAL_PRESET_MINUTES = listOf(30L, 60L, 180L, 360L, 720L, 1440L)
+        const val MAX_DAILY_SYNC_TIMES = 12
+        const val MIN_DAILY_TIME_GAP_MINUTES = 15
 
-        fun fromHours(hours: Long): SyncInterval {
-            return entries.firstOrNull { it.hours == hours } ?: DEFAULT
+        fun normalizeDailyTimes(times: List<DailySyncTime>): List<DailySyncTime> {
+            return times.distinct().sorted()
         }
     }
 }
@@ -95,7 +124,7 @@ data class AppSettings(
     val deviceId: String = "",
     val deviceLabel: String = "",
     val autoSyncEnabled: Boolean = false,
-    val syncInterval: SyncInterval = SyncInterval.DEFAULT,
+    val scheduleConfig: SyncScheduleConfig = SyncScheduleConfig(),
     val wifiOnly: Boolean = false,
     val retainSentPayloads: Boolean = true,
     val deliveryLogs: List<DeliveryLogEntry> = emptyList()

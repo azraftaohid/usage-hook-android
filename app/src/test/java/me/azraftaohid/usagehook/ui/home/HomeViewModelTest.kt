@@ -18,13 +18,16 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.Json
 import me.azraftaohid.usagehook.data.AppSettings
 import me.azraftaohid.usagehook.data.CustomHeader
+import me.azraftaohid.usagehook.data.DailySyncTime
 import me.azraftaohid.usagehook.data.DeliveryLogEntry
 import me.azraftaohid.usagehook.data.DeliveryOutcome
 import me.azraftaohid.usagehook.data.SettingsRepository
 import me.azraftaohid.usagehook.data.SettingsStore
-import me.azraftaohid.usagehook.data.SyncInterval
+import me.azraftaohid.usagehook.data.SyncScheduleConfig
+import me.azraftaohid.usagehook.data.SyncScheduleMode
 import me.azraftaohid.usagehook.data.SyncTrigger
 import me.azraftaohid.usagehook.data.WebhookEndpoint
+import me.azraftaohid.usagehook.sync.ScheduleWorkSnapshot
 import me.azraftaohid.usagehook.sync.SyncCoordinator
 import me.azraftaohid.usagehook.sync.SyncScheduleController
 import me.azraftaohid.usagehook.sync.WebhookDeliveryResult
@@ -110,15 +113,30 @@ class HomeViewModelTest {
         override suspend fun resetCorruptedCredentials() = Unit
         override suspend fun setDeviceLabel(label: String) = Unit
         override suspend fun setAutoSyncEnabled(enabled: Boolean) = Unit
-        override suspend fun setSyncInterval(interval: SyncInterval) = Unit
+        override suspend fun setScheduleMode(mode: SyncScheduleMode) = Unit
+        override suspend fun setSyncIntervalMinutes(minutes: Long) = Unit
+        override suspend fun setScheduledTimes(times: List<DailySyncTime>) = Unit
+        override suspend fun upsertDailySyncTime(candidate: DailySyncTime, editingTarget: DailySyncTime?) = Unit
+        override suspend fun removeDailySyncTime(target: DailySyncTime) = Unit
         override suspend fun setWifiOnly(enabled: Boolean) = Unit
         override suspend fun setRetainSentPayloads(enabled: Boolean) = Unit
+
+        fun update(transform: (AppSettings) -> AppSettings) {
+            state.value = transform(state.value)
+        }
     }
 
     private class FakeSyncScheduleController : SyncScheduleController {
-        private val workInfoFlow = MutableStateFlow<WorkInfo?>(null)
-        override fun syncSchedule(enabled: Boolean, interval: SyncInterval, wifiOnly: Boolean) = Unit
-        override fun observeWorkInfo(): Flow<WorkInfo?> = workInfoFlow.asStateFlow()
+        val workSnapshotFlow = MutableStateFlow(ScheduleWorkSnapshot())
+        override suspend fun syncSchedule(
+            enabled: Boolean,
+            scheduleConfig: SyncScheduleConfig,
+            wifiOnly: Boolean
+        ) = Unit
+        override suspend fun chainNextDailySlotIfNeeded(settings: AppSettings) = Unit
+        override suspend fun reconcileOnStartup(settings: AppSettings) = Unit
+        override suspend fun rescheduleOnTimeChange(settings: AppSettings) = Unit
+        override fun observeScheduleWork(): Flow<ScheduleWorkSnapshot> = workSnapshotFlow.asStateFlow()
     }
 
     private class FakeUsageDataSource : UsageDataSource {
@@ -226,7 +244,7 @@ class HomeViewModelTest {
                     deviceId = "dev-1",
                     deviceLabel = "Pixel",
                     autoSyncEnabled = true,
-                    syncInterval = SyncInterval.THREE_HOURS,
+                    scheduleConfig = SyncScheduleConfig(intervalMinutes = 180L),
                     wifiOnly = true,
                     webhooks = listOf(
                         WebhookEndpoint(
@@ -461,5 +479,98 @@ class HomeViewModelTest {
             advanceUntilIdle()
             assertNull(vm.uiState.value.selectedLogEntry)
             assertEquals(LogPayloadLoadState.Idle, vm.uiState.value.selectedLogPayloadState)
+        }
+
+    @Test
+    fun `scheduleConfig and nextScheduledAtMs react across INTERVAL, DAILY_TIMES, empty times, and paused`() =
+        runTest(testDispatcher) {
+            val store = FakeSettingsStore(
+                AppSettings(
+                    deviceId = "dev-1",
+                    deviceLabel = "Pixel",
+                    autoSyncEnabled = true,
+                    scheduleConfig = SyncScheduleConfig(
+                        mode = SyncScheduleMode.INTERVAL,
+                        intervalMinutes = 40L
+                    )
+                )
+            )
+            val scheduler = FakeSyncScheduleController()
+            val periodicMs = 1_750_000_100_000L
+            val dailyMs = 1_750_000_200_000L
+            scheduler.workSnapshotFlow.value = ScheduleWorkSnapshot(
+                periodicWorkInfo = WorkInfo(
+                    id = UUID.randomUUID(),
+                    state = WorkInfo.State.ENQUEUED,
+                    tags = emptySet(),
+                    nextScheduleTimeMillis = periodicMs
+                ),
+                dailyWorkInfo = WorkInfo(
+                    id = UUID.randomUUID(),
+                    state = WorkInfo.State.ENQUEUED,
+                    tags = emptySet(),
+                    nextScheduleTimeMillis = dailyMs
+                )
+            )
+
+            val usageSource = FakeUsageDataSource()
+            val coordinator = SyncCoordinator(
+                settingsRepository = store,
+                usageStatsReader = usageSource,
+                webhookClient = FakeWebhookSender(),
+                json = json
+            )
+            val appScope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+            val vm = HomeViewModel(
+                settingsRepository = store,
+                syncCoordinator = coordinator,
+                syncScheduler = scheduler,
+                usageStatsReader = usageSource,
+                applicationScope = appScope,
+                permissionChecker = { true },
+                ioDispatcher = testDispatcher
+            )
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                vm.uiState.collect {}
+            }
+            advanceUntilIdle()
+
+            // INTERVAL active -> exposes periodicWorkInfo nextScheduledAtMs
+            assertEquals(SyncScheduleMode.INTERVAL, vm.uiState.value.scheduleConfig.mode)
+            assertEquals(40L, vm.uiState.value.scheduleConfig.intervalMinutes)
+            assertFalse(vm.uiState.value.hasNoScheduledTimes)
+            assertEquals(periodicMs, vm.uiState.value.nextScheduledAtMs)
+
+            // DAILY_TIMES empty -> hasNoScheduledTimes = true and nextScheduledAtMs = null
+            store.update {
+                it.copy(
+                    scheduleConfig = SyncScheduleConfig(
+                        mode = SyncScheduleMode.DAILY_TIMES,
+                        intervalMinutes = 40L,
+                        scheduledTimes = emptyList()
+                    )
+                )
+            }
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.hasNoScheduledTimes)
+            assertNull(vm.uiState.value.nextScheduledAtMs)
+
+            // DAILY_TIMES populated -> exposes dailyWorkInfo nextScheduledAtMs (not periodicMs)
+            store.update {
+                it.copy(
+                    scheduleConfig = it.scheduleConfig.copy(
+                        scheduledTimes = listOf(DailySyncTime(10, 0), DailySyncTime(16, 0))
+                    )
+                )
+            }
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.hasNoScheduledTimes)
+            assertEquals(dailyMs, vm.uiState.value.nextScheduledAtMs)
+
+            // Paused -> nextScheduledAtMs = null
+            store.update { it.copy(autoSyncEnabled = false) }
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.autoSyncEnabled)
+            assertNull(vm.uiState.value.nextScheduledAtMs)
         }
 }

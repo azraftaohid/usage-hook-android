@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import androidx.work.WorkInfo
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,14 +19,21 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import me.azraftaohid.usagehook.AppContainer
 import me.azraftaohid.usagehook.data.AppSettings
+import me.azraftaohid.usagehook.data.DailySyncTime
 import me.azraftaohid.usagehook.data.SettingsStore
-import me.azraftaohid.usagehook.data.SyncInterval
+import me.azraftaohid.usagehook.data.SyncScheduleConfig
+import me.azraftaohid.usagehook.data.SyncScheduleMode
+import me.azraftaohid.usagehook.sync.DailyTimeValidationResult
+import me.azraftaohid.usagehook.sync.IntervalValidationResult
+import me.azraftaohid.usagehook.sync.ScheduleCalculator
+import me.azraftaohid.usagehook.sync.ScheduleWorkSnapshot
 import me.azraftaohid.usagehook.sync.SyncScheduleController
+import me.azraftaohid.usagehook.sync.extractNextScheduledTimeMs
 import me.azraftaohid.usagehook.usage.UsagePermissionHelper
 
 data class SettingsUiState(
     val autoSyncEnabled: Boolean = false,
-    val syncInterval: SyncInterval = SyncInterval.DEFAULT,
+    val scheduleConfig: SyncScheduleConfig = SyncScheduleConfig(),
     val wifiOnly: Boolean = false,
     val nextScheduledAtMs: Long? = null,
     val enabledWebhooksCount: Int = 0,
@@ -40,7 +46,10 @@ data class SettingsUiState(
     val retainSentPayloads: Boolean = true,
     val defaultLauncherPackage: String? = null,
     val snackbarMessage: String? = null
-)
+) {
+    val hasNoScheduledTimes: Boolean
+        get() = scheduleConfig.hasNoScheduledTimes
+}
 
 private data class SettingsEphemeralState(
     val hasUsagePermission: Boolean = false,
@@ -57,17 +66,17 @@ class SettingsViewModel(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : ViewModel() {
 
-    private val scheduleMutex = Mutex()
+    private val scheduleUpdateMutex = Mutex()
     private val ephemeralState = MutableStateFlow(
         SettingsEphemeralState(hasUsagePermission = permissionChecker())
     )
 
     val uiState: StateFlow<SettingsUiState> = combine(
         settingsRepository.settingsFlow,
-        syncScheduler.observeWorkInfo(),
+        syncScheduler.observeScheduleWork(),
         ephemeralState
-    ) { settings, workInfo, ephemeral ->
-        buildUiState(settings, workInfo, ephemeral)
+    ) { settings, workSnapshot, ephemeral ->
+        buildUiState(settings, workSnapshot, ephemeral)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
@@ -91,14 +100,9 @@ class SettingsViewModel(
 
     fun setAutoSyncEnabled(enabled: Boolean) {
         applicationScope.launch {
-            scheduleMutex.withLock {
+            scheduleUpdateMutex.withLock {
                 settingsRepository.setAutoSyncEnabled(enabled)
-                val updated = settingsRepository.getCurrentSettings()
-                syncScheduler.syncSchedule(
-                    enabled = updated.autoSyncEnabled,
-                    interval = updated.syncInterval,
-                    wifiOnly = updated.wifiOnly
-                )
+                applyCurrentScheduleLocked()
             }
             showSnackbar(
                 if (enabled) "Automatic sync enabled." else "Automatic sync paused."
@@ -106,32 +110,87 @@ class SettingsViewModel(
         }
     }
 
-    fun setSyncInterval(interval: SyncInterval) {
+    fun setScheduleMode(mode: SyncScheduleMode) {
         applicationScope.launch {
-            scheduleMutex.withLock {
-                settingsRepository.setSyncInterval(interval)
-                val updated = settingsRepository.getCurrentSettings()
-                syncScheduler.syncSchedule(
-                    enabled = updated.autoSyncEnabled,
-                    interval = updated.syncInterval,
-                    wifiOnly = updated.wifiOnly
+            scheduleUpdateMutex.withLock {
+                settingsRepository.setScheduleMode(mode)
+                applyCurrentScheduleLocked()
+            }
+        }
+    }
+
+    fun setSyncIntervalMinutes(minutes: Long): IntervalValidationResult {
+        val validation = ScheduleCalculator.validateIntervalMinutes(minutes)
+        if (validation !is IntervalValidationResult.Valid) {
+            return validation
+        }
+        applicationScope.launch {
+            scheduleUpdateMutex.withLock {
+                settingsRepository.setSyncIntervalMinutes(validation.minutes)
+                applyCurrentScheduleLocked()
+            }
+        }
+        return validation
+    }
+
+    fun saveDailySyncTime(
+        candidate: DailySyncTime,
+        editingTarget: DailySyncTime? = null
+    ): DailyTimeValidationResult {
+        val validation = ScheduleCalculator.validateDailyTimeCandidate(
+            candidate = candidate,
+            existing = uiState.value.scheduleConfig.scheduledTimes,
+            editingTarget = editingTarget
+        )
+        if (validation != DailyTimeValidationResult.Valid) {
+            return validation
+        }
+        applicationScope.launch {
+            scheduleUpdateMutex.withLock {
+                val current = settingsRepository.getCurrentSettings()
+                val recheck = ScheduleCalculator.validateDailyTimeCandidate(
+                    candidate = candidate,
+                    existing = current.scheduleConfig.scheduledTimes,
+                    editingTarget = editingTarget
                 )
+                if (recheck != DailyTimeValidationResult.Valid) {
+                    return@withLock
+                }
+                settingsRepository.upsertDailySyncTime(
+                    candidate = candidate,
+                    editingTarget = editingTarget
+                )
+                applyCurrentScheduleLocked()
+            }
+        }
+        return DailyTimeValidationResult.Valid
+    }
+
+    fun removeDailySyncTime(target: DailySyncTime) {
+        applicationScope.launch {
+            scheduleUpdateMutex.withLock {
+                settingsRepository.removeDailySyncTime(target)
+                applyCurrentScheduleLocked()
             }
         }
     }
 
     fun setWifiOnly(wifiOnly: Boolean) {
         applicationScope.launch {
-            scheduleMutex.withLock {
+            scheduleUpdateMutex.withLock {
                 settingsRepository.setWifiOnly(wifiOnly)
-                val updated = settingsRepository.getCurrentSettings()
-                syncScheduler.syncSchedule(
-                    enabled = updated.autoSyncEnabled,
-                    interval = updated.syncInterval,
-                    wifiOnly = updated.wifiOnly
-                )
+                applyCurrentScheduleLocked()
             }
         }
+    }
+
+    private suspend fun applyCurrentScheduleLocked() {
+        val updated = settingsRepository.getCurrentSettings()
+        syncScheduler.syncSchedule(
+            enabled = updated.autoSyncEnabled,
+            scheduleConfig = updated.scheduleConfig,
+            wifiOnly = updated.wifiOnly
+        )
     }
 
     fun saveDeviceLabel(rawLabel: String) {
@@ -178,24 +237,14 @@ class SettingsViewModel(
 
     private fun buildUiState(
         settings: AppSettings,
-        workInfo: WorkInfo?,
+        workSnapshot: ScheduleWorkSnapshot,
         ephemeral: SettingsEphemeralState
     ): SettingsUiState {
-        val nextScheduleMs = if (
-            settings.autoSyncEnabled &&
-            workInfo != null &&
-            workInfo.state == WorkInfo.State.ENQUEUED &&
-            workInfo.nextScheduleTimeMillis > 0L &&
-            workInfo.nextScheduleTimeMillis != Long.MAX_VALUE
-        ) {
-            workInfo.nextScheduleTimeMillis
-        } else {
-            null
-        }
+        val nextScheduleMs = extractNextScheduledTimeMs(settings, workSnapshot)
 
         return SettingsUiState(
             autoSyncEnabled = settings.autoSyncEnabled,
-            syncInterval = settings.syncInterval,
+            scheduleConfig = settings.scheduleConfig,
             wifiOnly = settings.wifiOnly,
             nextScheduledAtMs = nextScheduleMs,
             enabledWebhooksCount = settings.webhooks.count { it.enabled },
