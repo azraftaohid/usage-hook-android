@@ -241,6 +241,9 @@ class WebhooksViewModelTest {
         val postedUrls = mutableListOf<String>()
         var blockGate: CompletableDeferred<Unit>? = null
         var onBeforePost: (suspend (Int) -> Unit)? = null
+        var responseForUrl: (String) -> WebhookDeliveryResult = {
+            WebhookDeliveryResult.Success(httpCode = 200, durationMs = 25L)
+        }
 
         override suspend fun postJson(
             url: String,
@@ -252,7 +255,7 @@ class WebhooksViewModelTest {
             onBeforePost?.invoke(postedUrls.size)
             blockGate?.await()
             postedUrls.add(url)
-            return WebhookDeliveryResult.Success(httpCode = 200, durationMs = 25L)
+            return responseForUrl(url)
         }
     }
 
@@ -929,4 +932,286 @@ class WebhooksViewModelTest {
             )
         )
     }
+
+    @Test
+    fun `formatShortIsoDate formats same-year and cross-year ISO dates`() {
+        assertEquals(
+            "Dec 1",
+            me.azraftaohid.usagehook.ui.formatShortIsoDate(
+                isoDate = "2026-12-01",
+                locale = java.util.Locale.US,
+                referenceYear = 2026
+            )
+        )
+        assertEquals(
+            "Dec 1, 2025",
+            me.azraftaohid.usagehook.ui.formatShortIsoDate(
+                isoDate = "2025-12-01",
+                locale = java.util.Locale.US,
+                referenceYear = 2026
+            )
+        )
+        assertEquals(
+            "not-a-date",
+            me.azraftaohid.usagehook.ui.formatShortIsoDate(
+                isoDate = "not-a-date",
+                locale = java.util.Locale.US,
+                referenceYear = 2026
+            )
+        )
+    }
+
+    @Test
+    fun `enabledWebhooksCount and canSyncAll reflect permission, corruption, enabled endpoints, and active sync`() =
+        runTest(testDispatcher) {
+            val enabledEndpoint = WebhookEndpoint(
+                id = "wh-1",
+                name = "Primary",
+                url = "https://one.example.com/hook",
+                enabled = true
+            )
+            val disabledEndpoint = WebhookEndpoint(
+                id = "wh-2",
+                name = "Secondary",
+                url = "https://two.example.com/hook",
+                enabled = false
+            )
+            val store = FakeSettingsStore(
+                AppSettings(
+                    deviceId = "dev-1",
+                    deviceLabel = "Pixel",
+                    webhooks = listOf(enabledEndpoint, disabledEndpoint),
+                    credentialsCorrupted = true
+                )
+            )
+            val sender = FakeWebhookSender()
+            val usageSource = FakeUsageDataSource()
+            val coordinator = SyncCoordinator(
+                settingsRepository = store,
+                usageStatsReader = usageSource,
+                webhookClient = sender,
+                json = json
+            )
+            val appScope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+            var permission = false
+            val vm = WebhooksViewModel(
+                settingsRepository = store,
+                syncCoordinator = coordinator,
+                usageStatsReader = usageSource,
+                applicationScope = appScope,
+                permissionChecker = { permission },
+                ioDispatcher = testDispatcher,
+                zoneProvider = { ZoneId.of("UTC") }
+            )
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                vm.uiState.collect {}
+            }
+            advanceUntilIdle()
+
+            // Permission missing + credentials corrupted -> canSyncAll false
+            assertEquals(1, vm.uiState.value.enabledWebhooksCount)
+            assertFalse(vm.uiState.value.canSyncAll)
+
+            // Grant permission, still corrupted -> canSyncAll false
+            permission = true
+            vm.refreshPermission()
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.canSyncAll)
+
+            // Clear corruption and add two webhooks (one disabled)
+            vm.resetCorruptedCredentials()
+            advanceUntilIdle()
+            assertEquals(0, vm.uiState.value.enabledWebhooksCount)
+            assertFalse(vm.uiState.value.canSyncAll)
+
+            vm.saveWebhook(
+                name = "Paused",
+                url = "https://paused.example.com/hook",
+                headers = emptyList(),
+                enabled = false
+            )
+            advanceUntilIdle()
+            assertEquals(0, vm.uiState.value.enabledWebhooksCount)
+            assertFalse(vm.uiState.value.canSyncAll)
+
+            vm.saveWebhook(
+                name = "Active",
+                url = "https://active.example.com/hook",
+                headers = emptyList(),
+                enabled = true
+            )
+            advanceUntilIdle()
+            assertEquals(1, vm.uiState.value.enabledWebhooksCount)
+            assertTrue(vm.uiState.value.canSyncAll)
+
+            // While sync is active -> canSyncAll false
+            val activeId = store.snapshot().webhooks.first { it.enabled }.id
+            sender.blockGate = CompletableDeferred()
+            vm.testWebhook(activeId)
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.isAnySyncActive)
+            assertFalse(vm.uiState.value.canSyncAll)
+
+            sender.blockGate?.complete(Unit)
+            sender.blockGate = null
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.isAnySyncActive)
+            assertTrue(vm.uiState.value.canSyncAll)
+        }
+
+    @Test
+    fun `syncAllNow syncs all enabled webhooks, exposes isSyncingAll while running, and shows summary snackbar`() =
+        runTest(testDispatcher) {
+            val zone = ZoneId.of("UTC")
+            val fixedNowMs = LocalDate.of(2026, 11, 30)
+                .atTime(15, 0)
+                .atZone(zone)
+                .toInstant()
+                .toEpochMilli()
+            val store = FakeSettingsStore(
+                AppSettings(
+                    deviceId = "dev-1",
+                    deviceLabel = "Pixel",
+                    webhooks = listOf(
+                        WebhookEndpoint(
+                            id = "wh-1",
+                            name = "One",
+                            url = "https://one.example.com/hook",
+                            enabled = true
+                        ),
+                        WebhookEndpoint(
+                            id = "wh-2",
+                            name = "Two",
+                            url = "https://two.example.com/hook",
+                            enabled = true
+                        ),
+                        WebhookEndpoint(
+                            id = "wh-3",
+                            name = "Paused",
+                            url = "https://paused.example.com/hook",
+                            enabled = false
+                        )
+                    )
+                )
+            )
+            val sender = FakeWebhookSender()
+            val usageSource = FakeUsageDataSource()
+            val coordinator = SyncCoordinator(
+                settingsRepository = store,
+                usageStatsReader = usageSource,
+                webhookClient = sender,
+                json = json,
+                clockMs = { fixedNowMs }
+            )
+            val appScope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+            val vm = WebhooksViewModel(
+                settingsRepository = store,
+                syncCoordinator = coordinator,
+                usageStatsReader = usageSource,
+                applicationScope = appScope,
+                permissionChecker = { true },
+                ioDispatcher = testDispatcher,
+                clockMs = { fixedNowMs },
+                zoneProvider = { zone }
+            )
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                vm.uiState.collect {}
+            }
+            advanceUntilIdle()
+            assertEquals(2, vm.uiState.value.enabledWebhooksCount)
+            assertTrue(vm.uiState.value.canSyncAll)
+
+            sender.blockGate = CompletableDeferred()
+            vm.syncAllNow()
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.isAnySyncActive)
+            assertTrue(vm.uiState.value.isSyncingAll)
+            assertNull(vm.uiState.value.syncingWebhookId)
+            assertFalse(vm.uiState.value.canSyncAll)
+
+            sender.blockGate?.complete(Unit)
+            sender.blockGate = null
+            advanceUntilIdle()
+
+            assertFalse(vm.uiState.value.isAnySyncActive)
+            assertFalse(vm.uiState.value.isSyncingAll)
+            assertTrue(vm.uiState.value.canSyncAll)
+            assertEquals(
+                listOf("https://one.example.com/hook", "https://two.example.com/hook"),
+                sender.postedUrls
+            )
+            assertEquals("Synced 2/2 webhooks.", vm.uiState.value.snackbarMessage)
+        }
+
+    @Test
+    fun `syncAllNow reports partial failures in summary snackbar`() =
+        runTest(testDispatcher) {
+            val zone = ZoneId.of("UTC")
+            val fixedNowMs = LocalDate.of(2026, 11, 30)
+                .atTime(15, 0)
+                .atZone(zone)
+                .toInstant()
+                .toEpochMilli()
+            val store = FakeSettingsStore(
+                AppSettings(
+                    deviceId = "dev-1",
+                    deviceLabel = "Pixel",
+                    webhooks = listOf(
+                        WebhookEndpoint(
+                            id = "wh-1",
+                            name = "One",
+                            url = "https://one.example.com/hook",
+                            enabled = true
+                        ),
+                        WebhookEndpoint(
+                            id = "wh-2",
+                            name = "Two",
+                            url = "https://two.example.com/hook",
+                            enabled = true
+                        )
+                    )
+                )
+            )
+            val sender = FakeWebhookSender().apply {
+                responseForUrl = { url ->
+                    if (url.contains("two.example.com")) {
+                        WebhookDeliveryResult.PermanentFailure(
+                            httpCode = 404,
+                            durationMs = 15L,
+                            summary = "Not found"
+                        )
+                    } else {
+                        WebhookDeliveryResult.Success(httpCode = 200, durationMs = 25L)
+                    }
+                }
+            }
+            val usageSource = FakeUsageDataSource()
+            val coordinator = SyncCoordinator(
+                settingsRepository = store,
+                usageStatsReader = usageSource,
+                webhookClient = sender,
+                json = json,
+                clockMs = { fixedNowMs }
+            )
+            val appScope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
+            val vm = WebhooksViewModel(
+                settingsRepository = store,
+                syncCoordinator = coordinator,
+                usageStatsReader = usageSource,
+                applicationScope = appScope,
+                permissionChecker = { true },
+                ioDispatcher = testDispatcher,
+                clockMs = { fixedNowMs },
+                zoneProvider = { zone }
+            )
+            backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+                vm.uiState.collect {}
+            }
+            advanceUntilIdle()
+
+            vm.syncAllNow()
+            advanceUntilIdle()
+
+            assertEquals("Synced 1/2 webhooks (1 failed).", vm.uiState.value.snackbarMessage)
+        }
 }

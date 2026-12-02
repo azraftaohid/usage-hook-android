@@ -1,12 +1,12 @@
 package me.azraftaohid.usagehook.ui.webhooks
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,13 +16,15 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -33,10 +35,12 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -45,20 +49,27 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,6 +81,7 @@ import me.azraftaohid.usagehook.data.SyncTrigger
 import me.azraftaohid.usagehook.sync.ActiveSyncState
 import me.azraftaohid.usagehook.ui.formatDateRange
 import me.azraftaohid.usagehook.ui.formatRelativeTime
+import me.azraftaohid.usagehook.ui.formatShortIsoDate
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -81,6 +93,7 @@ fun WebhooksScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
+    var selectedWebhookId by rememberSaveable { mutableStateOf<String?>(null) }
     var isEditorOpen by rememberSaveable { mutableStateOf(false) }
     var editingWebhookId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingDeleteId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -98,6 +111,15 @@ fun WebhooksScreen(
     LifecycleResumeEffect(Unit) {
         viewModel.refreshPermission()
         onPauseOrDispose { }
+    }
+
+    val selectedItem = selectedWebhookId?.let { id ->
+        uiState.webhookItems.firstOrNull { it.endpoint.id == id }
+    }
+    LaunchedEffect(selectedWebhookId, selectedItem) {
+        if (selectedWebhookId != null && selectedItem == null) {
+            selectedWebhookId = null
+        }
     }
 
     val editingWebhook = editingWebhookId?.let { id ->
@@ -136,7 +158,11 @@ fun WebhooksScreen(
                     ) {
                         Text(
                             text = stringResource(R.string.tab_webhooks),
-                            style = MaterialTheme.typography.titleLarge
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         if (uiState.webhooks.isNotEmpty()) {
                             Surface(
@@ -144,16 +170,50 @@ fun WebhooksScreen(
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh
                             ) {
                                 Text(
-                                    text = pluralStringResource(
-                                        R.plurals.webhooks_count_pill,
-                                        uiState.webhooks.size,
+                                    text = stringResource(
+                                        R.string.webhooks_active_count_pill,
+                                        uiState.enabledWebhooksCount,
                                         uiState.webhooks.size
                                     ),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                 )
                             }
+                        }
+                    }
+                },
+                actions = {
+                    if (uiState.webhooks.isNotEmpty()) {
+                        FilledTonalButton(
+                            onClick = { viewModel.syncAllNow() },
+                            enabled = uiState.canSyncAll,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .padding(end = 12.dp)
+                                .testTag("webhooks_sync_all_button")
+                        ) {
+                            if (uiState.isSyncingAll) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    color = LocalContentColor.current,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            } else {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_sync),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.action_sync_all),
+                                style = MaterialTheme.typography.labelLarge
+                            )
                         }
                     }
                 }
@@ -219,39 +279,105 @@ fun WebhooksScreen(
                     }
                 }
             } else {
-                items(
-                    items = uiState.webhookItems,
-                    key = { it.endpoint.id }
-                ) { item ->
-                    val isSyncingThisWebhook = uiState.isSyncingAll ||
-                        uiState.syncingWebhookId == item.endpoint.id
-                    Box(modifier = Modifier.widthIn(max = 720.dp)) {
-                        WebhookCard(
-                            item = item,
-                            hasUsagePermission = uiState.hasUsagePermission,
-                            isAnySyncActive = uiState.isAnySyncActive,
-                            isSyncingThisWebhook = isSyncingThisWebhook,
-                            activeSyncState = if (isSyncingThisWebhook) {
-                                uiState.activeSyncState
-                            } else {
-                                null
-                            },
-                            onToggleEnabled = { enabled ->
-                                viewModel.toggleWebhookEnabled(item.endpoint.id, enabled)
-                            },
-                            onSyncNow = { viewModel.syncWebhookNow(item.endpoint.id) },
-                            onTest = { viewModel.testWebhook(item.endpoint.id) },
-                            onBackfill = { viewModel.prepareBackfill(item.endpoint.id) },
-                            onEdit = {
-                                editingWebhookId = item.endpoint.id
-                                isEditorOpen = true
-                            },
-                            onDelete = { pendingDeleteId = item.endpoint.id }
+                item(key = "webhooks_grouped_list") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 720.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            shape = MaterialTheme.shapes.large,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                uiState.webhookItems.forEachIndexed { index, item ->
+                                    key(item.endpoint.id) {
+                                        val isSyncingThisWebhook =
+                                            (uiState.isSyncingAll && item.endpoint.enabled) ||
+                                                uiState.syncingWebhookId == item.endpoint.id
+                                        WebhookListRow(
+                                            item = item,
+                                            isSyncingThisWebhook = isSyncingThisWebhook,
+                                            activeSyncState = if (isSyncingThisWebhook) {
+                                                uiState.activeSyncState
+                                            } else {
+                                                null
+                                            },
+                                            onClick = { selectedWebhookId = item.endpoint.id },
+                                            onToggleEnabled = { enabled ->
+                                                viewModel.toggleWebhookEnabled(
+                                                    item.endpoint.id,
+                                                    enabled
+                                                )
+                                            }
+                                        )
+                                        if (index < uiState.webhookItems.lastIndex) {
+                                            HorizontalDivider(
+                                                color = MaterialTheme.colorScheme.outlineVariant.copy(
+                                                    alpha = 0.5f
+                                                ),
+                                                modifier = Modifier.padding(horizontal = 16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = stringResource(R.string.webhooks_list_helper),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp)
                         )
                     }
                 }
             }
         }
+    }
+
+    if (selectedItem != null) {
+        val isSyncingThisWebhook =
+            (uiState.isSyncingAll && selectedItem.endpoint.enabled) ||
+                uiState.syncingWebhookId == selectedItem.endpoint.id
+        WebhookActionsSheet(
+            item = selectedItem,
+            hasUsagePermission = uiState.hasUsagePermission,
+            credentialsCorrupted = uiState.credentialsCorrupted,
+            isAnySyncActive = uiState.isAnySyncActive,
+            isSyncingThisWebhook = isSyncingThisWebhook,
+            activeSyncState = if (isSyncingThisWebhook) uiState.activeSyncState else null,
+            onDismiss = { selectedWebhookId = null },
+            onSyncNow = {
+                selectedWebhookId = null
+                viewModel.syncWebhookNow(selectedItem.endpoint.id)
+            },
+            onTest = {
+                selectedWebhookId = null
+                viewModel.testWebhook(selectedItem.endpoint.id)
+            },
+            onBackfill = {
+                selectedWebhookId = null
+                viewModel.prepareBackfill(selectedItem.endpoint.id)
+            },
+            onEdit = {
+                val targetId = selectedItem.endpoint.id
+                selectedWebhookId = null
+                editingWebhookId = targetId
+                isEditorOpen = true
+            },
+            onDelete = {
+                val targetId = selectedItem.endpoint.id
+                selectedWebhookId = null
+                pendingDeleteId = targetId
+            }
+        )
     }
 
     if (isEditorOpen) {
@@ -429,6 +555,557 @@ fun WebhooksScreen(
 }
 
 @Composable
+private fun WebhookListRow(
+    item: WebhookItemUiState,
+    isSyncingThisWebhook: Boolean,
+    activeSyncState: ActiveSyncState?,
+    onClick: () -> Unit,
+    onToggleEnabled: (Boolean) -> Unit
+) {
+    val endpoint = item.endpoint
+    val lastDelivery = item.lastDelivery
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("webhook_row_${endpoint.id}")
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .alpha(if (!endpoint.enabled) 0.75f else 1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = endpoint.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                WebhookInlineStatus(
+                    item = item,
+                    isSyncingThisWebhook = isSyncingThisWebhook,
+                    activeSyncState = activeSyncState
+                )
+            }
+
+            Text(
+                text = item.maskedUrl,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = FontFamily.Monospace
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            val showFailureSnippet = endpoint.enabled &&
+                lastDelivery != null &&
+                lastDelivery.outcome != DeliveryOutcome.SUCCESS &&
+                lastDelivery.message.isNotBlank()
+
+            if (showFailureSnippet) {
+                Text(
+                    text = lastDelivery.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (lastDelivery.outcome == DeliveryOutcome.PERMANENT_FAILURE) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            } else {
+                val formattedFinalizedDate = endpoint.lastFinalizedDate?.let { date ->
+                    remember(date) { formatShortIsoDate(date) }
+                }
+                val summaryParts = buildList {
+                    formattedFinalizedDate?.let { shortDate ->
+                        add(stringResource(R.string.webhook_finalized_short_format, shortDate))
+                    }
+                    if (endpoint.headers.isNotEmpty()) {
+                        add(
+                            pluralStringResource(
+                                R.plurals.webhook_headers_count,
+                                endpoint.headers.size,
+                                endpoint.headers.size
+                            )
+                        )
+                    }
+                }
+                if (summaryParts.isNotEmpty()) {
+                    Text(
+                        text = summaryParts.joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Switch(
+                checked = endpoint.enabled,
+                onCheckedChange = onToggleEnabled,
+                modifier = Modifier.testTag("webhook_enabled_switch_${endpoint.id}")
+            )
+            Icon(
+                painter = painterResource(R.drawable.ic_chevron_right),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun WebhookInlineStatus(
+    item: WebhookItemUiState,
+    isSyncingThisWebhook: Boolean,
+    activeSyncState: ActiveSyncState?
+) {
+    val endpoint = item.endpoint
+    val lastDelivery = item.lastDelivery
+
+    when {
+        isSyncingThisWebhook -> {
+            val statusLabel = when (activeSyncState?.trigger) {
+                SyncTrigger.TEST -> stringResource(R.string.action_testing)
+                SyncTrigger.BACKFILL -> {
+                    val current = activeSyncState.currentBatch
+                    val total = activeSyncState.totalBatches
+                    if (current != null && total != null && total > 1) {
+                        stringResource(R.string.action_backfilling_batch, current, total)
+                    } else {
+                        stringResource(R.string.action_backfilling)
+                    }
+                }
+                else -> stringResource(R.string.action_syncing)
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                CircularProgressIndicator(
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(12.dp)
+                )
+                Text(
+                    text = statusLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        !endpoint.enabled -> {
+            Text(
+                text = stringResource(R.string.webhook_badge_paused),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        lastDelivery?.outcome == DeliveryOutcome.PERMANENT_FAILURE -> {
+            val label = lastDelivery.httpCode?.let { code ->
+                stringResource(R.string.logs_http_status, code)
+            } ?: stringResource(R.string.webhook_status_failed)
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                )
+            }
+        }
+
+        lastDelivery?.outcome == DeliveryOutcome.RETRYABLE_FAILURE -> {
+            val label = lastDelivery.httpCode?.let { code ->
+                stringResource(R.string.logs_http_status, code)
+            } ?: stringResource(R.string.webhook_status_retryable)
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.tertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        lastDelivery?.outcome == DeliveryOutcome.USER_LOCKED -> {
+            Text(
+                text = stringResource(R.string.webhook_status_locked),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.tertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        lastDelivery?.outcome == DeliveryOutcome.SUCCESS -> {
+            Text(
+                text = stringResource(
+                    R.string.webhook_status_synced_format,
+                    formatRelativeTime(lastDelivery.timestampMs)
+                ),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        endpoint.lastSyncedAtMs != null -> {
+            Text(
+                text = formatRelativeTime(endpoint.lastSyncedAtMs),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        else -> {
+            Text(
+                text = stringResource(R.string.webhook_never_synced),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun WebhookActionsSheet(
+    item: WebhookItemUiState,
+    hasUsagePermission: Boolean,
+    credentialsCorrupted: Boolean,
+    isAnySyncActive: Boolean,
+    isSyncingThisWebhook: Boolean,
+    activeSyncState: ActiveSyncState?,
+    onDismiss: () -> Unit,
+    onSyncNow: () -> Unit,
+    onTest: () -> Unit,
+    onBackfill: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
+    )
+    val endpoint = item.endpoint
+    val activeTrigger = activeSyncState?.trigger
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = endpoint.name,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = item.maskedUrl,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontFamily = FontFamily.Monospace
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("actions_sheet_close_button")
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_close),
+                        contentDescription = stringResource(R.string.cd_close)
+                    )
+                }
+            }
+
+            Surface(
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(
+                    1.dp,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = stringResource(R.string.webhook_sheet_last_delivery_label),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        LastDeliveryStatusRow(item = item)
+                    }
+
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.webhook_sheet_finalized_label),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = endpoint.lastFinalizedDate
+                                ?: stringResource(R.string.webhook_watermark_none),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.webhook_sheet_headers_label),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = if (endpoint.headers.isEmpty()) {
+                                stringResource(R.string.webhook_watermark_none)
+                            } else {
+                                pluralStringResource(
+                                    R.plurals.webhook_headers_count,
+                                    endpoint.headers.size,
+                                    endpoint.headers.size
+                                )
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = onSyncNow,
+                    enabled = !isAnySyncActive && hasUsagePermission && !credentialsCorrupted,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("webhook_sync_now_${endpoint.id}")
+                ) {
+                    if (isSyncingThisWebhook &&
+                        (activeTrigger == SyncTrigger.MANUAL || activeTrigger == SyncTrigger.AUTO)
+                    ) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = LocalContentColor.current,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    } else {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_sync),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(stringResource(R.string.action_sync_now))
+                }
+
+                FilledTonalButton(
+                    onClick = onTest,
+                    enabled = !isAnySyncActive && !credentialsCorrupted,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("webhook_test_${endpoint.id}")
+                ) {
+                    if (isSyncingThisWebhook && activeTrigger == SyncTrigger.TEST) {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = LocalContentColor.current,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    } else {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_send),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(stringResource(R.string.action_send_test))
+                }
+            }
+
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+            )
+
+            val isBackfillingThisWebhook =
+                isSyncingThisWebhook && activeTrigger == SyncTrigger.BACKFILL
+            val backfillActionLabel = if (isBackfillingThisWebhook) {
+                val current = activeSyncState.currentBatch
+                val total = activeSyncState.totalBatches
+                if (current != null && total != null && total > 1) {
+                    stringResource(R.string.action_backfilling_batch, current, total)
+                } else {
+                    stringResource(R.string.action_backfilling)
+                }
+            } else {
+                stringResource(R.string.webhook_sheet_action_backfill)
+            }
+
+            Column(modifier = Modifier.fillMaxWidth()) {
+                SheetActionRow(
+                    iconRes = R.drawable.ic_history,
+                    label = backfillActionLabel,
+                    enabled = !isAnySyncActive && hasUsagePermission && !credentialsCorrupted,
+                    isLoading = isBackfillingThisWebhook,
+                    onClick = onBackfill,
+                    modifier = Modifier.testTag("webhook_backfill_${endpoint.id}")
+                )
+                SheetActionRow(
+                    iconRes = R.drawable.ic_edit,
+                    label = stringResource(R.string.webhook_sheet_action_edit),
+                    enabled = true,
+                    onClick = onEdit,
+                    modifier = Modifier.testTag("webhook_edit_${endpoint.id}")
+                )
+                SheetActionRow(
+                    iconRes = R.drawable.ic_delete,
+                    label = stringResource(R.string.webhook_sheet_action_delete),
+                    enabled = true,
+                    tint = MaterialTheme.colorScheme.error,
+                    onClick = onDelete,
+                    modifier = Modifier.testTag("webhook_delete_${endpoint.id}")
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SheetActionRow(
+    @DrawableRes iconRes: Int,
+    label: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    isLoading: Boolean = false,
+    tint: Color = MaterialTheme.colorScheme.onSurface
+) {
+    val contentColor = if (enabled) {
+        tint
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        if (isLoading) {
+            CircularProgressIndicator(
+                strokeWidth = 2.dp,
+                color = contentColor,
+                modifier = Modifier.size(18.dp)
+            )
+        } else {
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
 private fun CredentialsRecoveryBanner(
     onResetClick: () -> Unit
 ) {
@@ -573,271 +1250,6 @@ private fun EmptyWebhooksCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun WebhookCard(
-    item: WebhookItemUiState,
-    hasUsagePermission: Boolean,
-    isAnySyncActive: Boolean,
-    isSyncingThisWebhook: Boolean,
-    activeSyncState: ActiveSyncState?,
-    onToggleEnabled: (Boolean) -> Unit,
-    onSyncNow: () -> Unit,
-    onTest: () -> Unit,
-    onBackfill: () -> Unit,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit
-) {
-    val endpoint = item.endpoint
-    val activeTrigger = activeSyncState?.trigger
-
-    OutlinedCard(
-        shape = MaterialTheme.shapes.medium,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("webhook_card_${endpoint.id}")
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = endpoint.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = item.maskedUrl,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontFamily = FontFamily.Monospace
-                        ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Switch(
-                    checked = endpoint.enabled,
-                    onCheckedChange = onToggleEnabled,
-                    modifier = Modifier.testTag("webhook_enabled_switch_${endpoint.id}")
-                )
-            }
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                if (item.isCleartextHttp) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                        modifier = Modifier.testTag("webhook_http_badge_${endpoint.id}")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_warning),
-                                contentDescription = stringResource(R.string.cd_warning_icon),
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = stringResource(R.string.webhook_badge_http),
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        }
-                    }
-                }
-
-                if (!endpoint.enabled) {
-                    MetadataPill(text = stringResource(R.string.webhook_badge_paused))
-                }
-
-                MetadataPill(
-                    text = if (endpoint.headers.isEmpty()) {
-                        stringResource(R.string.webhook_headers_zero)
-                    } else {
-                        pluralStringResource(
-                            R.plurals.webhook_headers_count,
-                            endpoint.headers.size,
-                            endpoint.headers.size
-                        )
-                    }
-                )
-
-                val watermarkLabel = endpoint.lastFinalizedDate
-                    ?: stringResource(R.string.webhook_watermark_none)
-                MetadataPill(
-                    text = stringResource(R.string.webhook_watermark_format, watermarkLabel)
-                )
-            }
-
-            LastDeliveryStatusRow(
-                item = item
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                FilledTonalButton(
-                    onClick = onSyncNow,
-                    enabled = !isAnySyncActive && hasUsagePermission,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("webhook_sync_now_${endpoint.id}")
-                ) {
-                    if (isSyncingThisWebhook &&
-                        (activeTrigger == SyncTrigger.MANUAL || activeTrigger == SyncTrigger.AUTO)
-                    ) {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    } else {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_sync),
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(R.string.action_sync_now))
-                }
-
-                OutlinedButton(
-                    onClick = onTest,
-                    enabled = !isAnySyncActive,
-                    modifier = Modifier
-                        .weight(0.75f)
-                        .testTag("webhook_test_${endpoint.id}")
-                ) {
-                    if (isSyncingThisWebhook && activeTrigger == SyncTrigger.TEST) {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    } else {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_send),
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(R.string.action_test))
-                }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TextButton(
-                    onClick = onBackfill,
-                    enabled = !isAnySyncActive && hasUsagePermission,
-                    modifier = Modifier.testTag("webhook_backfill_${endpoint.id}")
-                ) {
-                    if (isSyncingThisWebhook && activeTrigger == SyncTrigger.BACKFILL) {
-                        CircularProgressIndicator(
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    } else {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_history),
-                            contentDescription = null,
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    val backfillLabel = if (
-                        isSyncingThisWebhook &&
-                        activeTrigger == SyncTrigger.BACKFILL &&
-                        activeSyncState.currentBatch != null &&
-                        activeSyncState.totalBatches != null &&
-                        activeSyncState.totalBatches > 1
-                    ) {
-                        stringResource(
-                            R.string.action_backfilling_batch,
-                            activeSyncState.currentBatch,
-                            activeSyncState.totalBatches
-                        )
-                    } else {
-                        stringResource(R.string.action_backfill)
-                    }
-                    Text(backfillLabel)
-                }
-
-                Spacer(modifier = Modifier.weight(1f))
-
-                IconButton(
-                    onClick = onEdit,
-                    modifier = Modifier.testTag("webhook_edit_${endpoint.id}")
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_edit),
-                        contentDescription = stringResource(R.string.cd_edit_webhook, endpoint.name)
-                    )
-                }
-
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.testTag("webhook_delete_${endpoint.id}")
-                ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_delete),
-                        contentDescription = stringResource(
-                            R.string.cd_delete_webhook,
-                            endpoint.name
-                        ),
-                        tint = MaterialTheme.colorScheme.error
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MetadataPill(text: String) {
-    Surface(
-        shape = MaterialTheme.shapes.small,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-        )
-    }
-}
-
 @Composable
 private fun LastDeliveryStatusRow(
     item: WebhookItemUiState
@@ -873,7 +1285,7 @@ private fun LastDeliveryStatusRow(
         append(formatRelativeTime(lastDelivery.timestampMs))
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -900,9 +1312,7 @@ private fun LastDeliveryStatusRow(
                     MaterialTheme.colorScheme.error
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+                }
             )
         }
     }

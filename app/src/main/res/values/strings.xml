@@ -1,4 +1,4 @@
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="app_name">Usage Hook</string>
 
     <!-- Navigation Tabs -->
@@ -11,9 +11,12 @@
     <string name="action_cancel">Cancel</string>
     <string name="action_save">Save</string>
     <string name="action_delete">Delete</string>
-    <string name="action_test">Test</string>
+    <string name="action_send_test">Send Test</string>
     <string name="action_sync_now">Sync Now</string>
+    <string name="action_sync_all">Sync All</string>
+    <string name="action_testing">Testing…</string>
     <string name="action_backfill">Backfill</string>
+    <string name="action_backfilling">Backfilling…</string>
     <string name="action_backfilling_batch">Backfilling %1$d/%2$d…</string>
     <string name="action_reset">Reset</string>
     <string name="action_clear">Clear</string>
@@ -21,8 +24,6 @@
     <string name="cd_status_icon">Status</string>
     <string name="cd_open_settings">Open settings</string>
     <string name="cd_delete_header">Delete header %1$s</string>
-    <string name="cd_edit_webhook">Edit webhook %1$s</string>
-    <string name="cd_delete_webhook">Delete webhook %1$s</string>
     <string name="cd_close">Close</string>
 
     <!-- Credentials Recovery Banner -->
@@ -31,26 +32,32 @@
     <string name="recovery_banner_action">Reset Credentials</string>
 
     <!-- Webhooks Tab & Editor Sheet -->
-    <plurals name="webhooks_count_pill">
-        <item quantity="one">%1$d configured</item>
-        <item quantity="other">%1$d configured</item>
-    </plurals>
+    <string name="webhooks_active_count_pill" tools:ignore="PluralsCandidate">%1$d/%2$d active</string>
     <string name="webhooks_add_button">Add Webhook</string>
+    <string name="webhooks_list_helper">Tap any webhook to sync, test, backfill, edit, or delete.</string>
     <string name="webhooks_empty_title">No webhooks configured</string>
     <string name="webhooks_empty_body">Add one or more HTTP/HTTPS webhook endpoints to receive daily idempotent screen-time JSON snapshots.</string>
     <string name="webhooks_permission_notice_title">Usage Access Missing</string>
     <string name="webhooks_permission_notice_body">Grant Usage Access in Settings before running Sync Now or Backfill. Test pings still work anytime.</string>
-    <string name="webhook_badge_http">HTTP · Unencrypted</string>
     <string name="webhook_badge_paused">Paused</string>
-    <string name="webhook_headers_zero">No headers</string>
+    <string name="webhook_status_failed">Failed</string>
+    <string name="webhook_status_retryable">Retryable</string>
+    <string name="webhook_status_locked">Locked</string>
+    <string name="webhook_status_synced_format">✓ %1$s</string>
     <plurals name="webhook_headers_count">
         <item quantity="one">%1$d header</item>
         <item quantity="other">%1$d headers</item>
     </plurals>
-    <string name="webhook_watermark_format">Finalized: %1$s</string>
+    <string name="webhook_finalized_short_format">Finalized %1$s</string>
     <string name="webhook_watermark_none">None</string>
     <string name="webhook_last_synced_format">Last synced %1$s</string>
     <string name="webhook_never_synced">Never synced</string>
+    <string name="webhook_sheet_last_delivery_label">Last delivery</string>
+    <string name="webhook_sheet_finalized_label">Finalized through</string>
+    <string name="webhook_sheet_headers_label">Custom headers</string>
+    <string name="webhook_sheet_action_backfill">Backfill retained history…</string>
+    <string name="webhook_sheet_action_edit">Edit endpoint &amp; headers</string>
+    <string name="webhook_sheet_action_delete">Delete webhook</string>
     <string name="webhook_backfill_title">Backfill %1$s?</string>
     <string name="webhook_backfill_checking">Checking available device history…</string>
     <plurals name="webhook_backfill_ready_past_days">

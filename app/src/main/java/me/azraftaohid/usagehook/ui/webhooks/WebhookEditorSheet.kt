@@ -74,6 +74,14 @@ private val CustomHeadersSaver = listSaver<List<CustomHeader>, String>(
     }
 )
 
+internal fun shouldShowCleartextHttpWarning(
+    editingWebhookUrl: String?,
+    currentUrl: String
+): Boolean {
+    if (!UrlValidator.isCleartextHttp(currentUrl)) return false
+    return editingWebhookUrl == null || currentUrl.trim() != editingWebhookUrl.trim()
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WebhookEditorSheet(
@@ -112,7 +120,10 @@ fun WebhookEditorSheet(
         }
     }
 
-    val isCleartextHttp = UrlValidator.isCleartextHttp(url)
+    val showCleartextHttpWarning = shouldShowCleartextHttpWarning(
+        editingWebhookUrl = editingWebhook?.url,
+        currentUrl = url
+    )
     val showWatermarkResetNotice = editingWebhook != null &&
         editingWebhook.lastFinalizedDate != null &&
         url.trim() != editingWebhook.url
@@ -258,7 +269,7 @@ fun WebhookEditorSheet(
             )
 
             AnimatedVisibility(
-                visible = isCleartextHttp,
+                visible = showCleartextHttpWarning,
                 enter = fadeIn() + expandVertically(),
                 exit = fadeOut() + shrinkVertically()
             ) {

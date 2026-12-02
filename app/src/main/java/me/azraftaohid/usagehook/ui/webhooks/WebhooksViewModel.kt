@@ -73,6 +73,15 @@ data class WebhooksUiState(
 ) {
     val isAnySyncActive: Boolean
         get() = activeSyncState != null
+
+    val enabledWebhooksCount: Int
+        get() = webhooks.count { it.enabled }
+
+    val canSyncAll: Boolean
+        get() = hasUsagePermission &&
+            !credentialsCorrupted &&
+            enabledWebhooksCount > 0 &&
+            !isAnySyncActive
 }
 
 private data class WebhooksEphemeralState(
@@ -202,6 +211,13 @@ class WebhooksViewModel(
         }
     }
 
+    fun syncAllNow() {
+        val zoneId = zoneProvider()
+        launchSyncAction {
+            syncCoordinator.runSyncAll(SyncTrigger.MANUAL, zoneId = zoneId)
+        }
+    }
+
     fun syncWebhookNow(id: String) {
         val zoneId = zoneProvider()
         launchSyncAction {
@@ -293,8 +309,10 @@ class WebhooksViewModel(
                 outcome.results.size == 1 -> outcome.results.first().summary.ifBlank {
                     outcome.results.first().entry.message
                 }
+                outcome.results.isNotEmpty() && outcome.hasAnyFailure ->
+                    "Synced ${outcome.succeededCount}/${outcome.results.size} webhooks (${outcome.failedCount} failed)."
                 outcome.results.isNotEmpty() ->
-                    "Synced ${outcome.succeededCount}/${outcome.results.size} webhook(s)."
+                    "Synced ${outcome.succeededCount}/${outcome.results.size} webhooks."
                 else -> "Sync finished."
             }
             showSnackbar(message)

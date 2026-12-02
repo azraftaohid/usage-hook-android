@@ -99,6 +99,18 @@ internal fun formatTargetDatesSummary(targetDates: List<String>): String? {
     }
 }
 
+internal fun formatShortIsoDate(
+    isoDate: String,
+    locale: Locale = Locale.getDefault(),
+    referenceYear: Int = LocalDate.now().year
+): String {
+    return runCatching {
+        val date = LocalDate.parse(isoDate)
+        val pattern = if (date.year != referenceYear) "MMM d, yyyy" else "MMM d"
+        date.format(DateTimeFormatter.ofPattern(pattern, locale))
+    }.getOrDefault(isoDate)
+}
+
 internal fun formatDateRange(
     start: LocalDate,
     end: LocalDate,
