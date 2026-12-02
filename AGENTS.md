@@ -52,7 +52,7 @@
 - **Tab Responsibilities:**
   - **`Home`:**
     - Permission status banner when Usage Access is missing.
-    - Quick actions ("Sync All Now", quick links to `Webhooks` / `Logs`) and active global sync schedule summary (enabled state, interval, network constraint, next/last run status).
+    - Quick actions ("Sync All Now", quick links to `Webhooks` / `Logs`) and active global sync schedule summary (enabled state, active schedule mode — custom interval or daily scheduled times, network constraint, next/last run status).
     - Recent sync history summary (latest delivery outcomes across webhooks).
     - Today's screen-time summary + top apps breakdown with native Compose progress bars, plus a recent daily screen-time bar graph (spanning available ~3–7 day `queryEvents` retention) drawn using native Compose `Canvas` (zero external charting libraries).
   - **`Webhooks`:**
@@ -62,7 +62,7 @@
     - Chronological delivery history (bounded ring buffer, e.g., latest 100 entries across all webhooks) filterable by webhook and outcome (`Success`, `RetryableFailure`, `PermanentFailure`, `UserLocked`), displaying timestamp, webhook name, target date, trigger (`AUTO`, `MANUAL`, `TEST`, `BACKFILL`), HTTP status, and URL-scrubbed error snippet (`<= 256` chars), plus a clear-logs action.
     - Tapping any log entry (from `Logs` or `Home`'s recent deliveries) opens a detail bottom sheet (`DeliveryLogDetailSheet`) showing full delivery metadata and, when retained, the lazily formatted sent JSON payload with a **Copy JSON** action.
   - **`Settings`:**
-    - Global background sync schedule settings (enable/disable periodic sync, sync interval, network constraint e.g. any connected network vs unmetered/Wi-Fi).
+    - Global background sync schedule settings (enable/disable automatic sync, mutually exclusive schedule mode — custom interval `15m–24h` with quick presets or daily scheduled times via Material 3 `TimePicker`, and network constraint e.g. any connected network vs unmetered/Wi-Fi).
     - Usage Access and App Info permission shortcuts, data maintenance actions (reset watermarks, toggle **Retain sent payloads** ON by default, clear logs & retained payloads), and app version / FOSS info.
     - Excluded apps remain fixed in v1 (`"android"`, `"com.android.systemui"`, default `CATEGORY_HOME` launcher — no user-configurable exclusion list in v1).
 - **Permission Check & Sideload Restricted Settings (API 33+):**
@@ -103,7 +103,10 @@
 - Scrub **all** configured webhook URLs (host, path, and query parameters) from error snippets (`<= 256` chars). Never log webhook URLs or header values.
 
 ### 6. Scheduling & Manifest
-- **Single Global Periodic Schedule:** One unique periodic WorkManager job (`ExistingPeriodicWorkPolicy.UPDATE` when settings change) syncs all enabled webhooks on the user's configured interval and network constraint (battery/Doze friendly and computes usage once per run).
+- **Single Active Global Schedule:** At most one active WorkManager background job runs at any time, syncing all enabled webhooks on the user's configured schedule and network constraint (battery/Doze friendly and computes usage once per run):
+  - **`INTERVAL` mode (`15m–24h`):** One unique `PeriodicWorkRequest` (`usage_hook_periodic_sync`, `TimeUnit.MINUTES`, `ExistingPeriodicWorkPolicy.UPDATE` when settings change). Cancels `usage_hook_scheduled_sync`.
+  - **`DAILY_TIMES` mode (daily `HH:mm` slots, best-effort `~HH:mm`):** One unique self-chaining `OneTimeWorkRequest` (`usage_hook_scheduled_sync`) with `initialDelay` computed in pure Kotlin (`ScheduleCalculator`) from `ZoneId.systemDefault()`. Cancels `usage_hook_periodic_sync`. UI/receiver updates use `ExistingWorkPolicy.REPLACE`; `UsageSyncWorker` chains the next strictly future slot using `ExistingWorkPolicy.APPEND_OR_REPLACE` only when **not** returning `Result.retry()`. Reconcile missing chains on app startup (`UsageHookApp.onCreate()`).
+  - **Timezone & Clock Change Handling:** Declare a non-exported static `BroadcastReceiver` (`SyncTimeChangeReceiver`, `android:exported="false"`) for `android.intent.action.TIME_SET` and `android.intent.action.TIMEZONE_CHANGED` (protected system broadcasts; requires zero extra permissions) to recalculate and reschedule `DAILY_TIMES` delays without opening the app. Never use `AlarmManager` or `SCHEDULE_EXACT_ALARM`.
 - Manual Sync All and per-webhook Sync/Test/Backfill run in `AppContainer.applicationScope` — NEVER use WorkManager `setExpedited()` or `setForeground()`.
 - App `AndroidManifest.xml` declares ONLY 3 permissions: `INTERNET`, `ACCESS_NETWORK_STATE`, `PACKAGE_USAGE_STATS`.
 - Declare a narrow `<queries>` block with `ACTION_MAIN` + `CATEGORY_HOME` (default launcher exclusion) and `ACTION_MAIN` + `CATEGORY_LAUNCHER` (app label resolution).
