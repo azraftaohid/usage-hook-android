@@ -2,6 +2,12 @@
 
 Minimal, client-only native Android app (`me.azraftaohid.usagehook`) that reads on-device screen-time metrics via `UsageStatsManager.queryEvents` and POSTs daily idempotent JSON snapshots to one or more user-configured HTTP/HTTPS webhooks.
 
+## Screenshots
+
+| Home | Webhooks | Webhook Editor | Settings |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/home.png" width="200" alt="Home tab" /> | <img src="docs/screenshots/webhooks.png" width="200" alt="Webhooks tab" /> | <img src="docs/screenshots/webhook-edit.png" width="200" alt="Webhook edit modal" /> | <img src="docs/screenshots/settings.png" width="200" alt="Settings tab" /> |
+
 ## Features & Architecture
 
 - **4-tab adaptive Material 3 UI** (`NavigationSuiteScaffold` with `Home`, `Webhooks`, `Logs`, and `Settings`):
